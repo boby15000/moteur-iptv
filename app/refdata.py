@@ -1,0 +1,164 @@
+"""Référentiels externes, rafraîchis chaque semaine :
+- chaînes françaises + logos (base ouverte iptv-org)
+- radios françaises les plus écoutées + logos (Radio Browser)
+"""
+import json
+import logging
+import os
+import time
+
+import httpx
+
+from . import config, rules
+
+log = logging.getLogger("moteur.ref")
+
+IPTV_ORG = "https://iptv-org.github.io/api"
+RADIO_SERVERS = ["de1", "nl1", "at1", "fr1"]
+REFRESH_DAYS = 7
+RADIO_BASE = 9_000_000  # identifiants virtuels des radios
+
+_channels: dict[str, dict] = {}   # norm(nom) -> {name, categories, logo}
+_radios: list[dict] = []          # [{stream_id, name, url, logo}]
+
+
+def _path(name: str) -> str:
+    return os.path.join(os.path.dirname(config.DB_PATH), name)
+
+
+def _fresh(path: str) -> bool:
+    return os.path.exists(path) and time.time() - os.path.getmtime(path) < REFRESH_DAYS * 86400
+
+
+# ---------------------------------------------------------------- chaînes
+
+def _refresh_channels() -> None:
+    path = _path("ref_chaines.json")
+    if _fresh(path):
+        return
+    with httpx.Client(timeout=60, follow_redirects=True) as c:
+        channels = c.get(f"{IPTV_ORG}/channels.json").json()
+        logos = c.get(f"{IPTV_ORG}/logos.json").json()
+
+    best_logo: dict[str, tuple] = {}
+    for l in logos:
+        if not l.get("url") or l.get("feed"):
+            continue
+        fmt = (l.get("format") or "").upper()
+        score = (fmt != "SVG", bool(l.get("in_use", True)), l.get("width") or 0)
+        cur = best_logo.get(l["channel"])
+        if cur is None or score > cur[0]:
+            best_logo[l["channel"]] = (score, l["url"])
+
+    out = {}
+    for ch in channels:
+        if ch.get("country") != "FR" or ch.get("closed") or ch.get("is_nsfw"):
+            continue
+        entry = {
+            "name": ch["name"],
+            "categories": ch.get("categories") or [],
+            "logo": best_logo.get(ch["id"], (None, None))[1],
+        }
+        for n in [ch["name"], *(ch.get("alt_names") or [])]:
+            key = rules.norm(n)
+            if key:
+                out.setdefault(key, entry)
+
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False)
+    log.info("Référentiel chaînes : %d noms", len(out))
+
+
+# ---------------------------------------------------------------- radios
+
+def _radio_api(client: httpx.Client, path: str, params: dict):
+    for srv in RADIO_SERVERS:
+        try:
+            r = client.get(f"https://{srv}.api.radio-browser.info/json/{path}", params=params)
+            r.raise_for_status()
+            return r.json()
+        except Exception:
+            continue
+    raise RuntimeError("Radio Browser injoignable")
+
+
+def _refresh_radios() -> None:
+    path = _path("ref_radios.json")
+    if _fresh(path) and os.path.getmtime(path) >= os.path.getmtime(_path("radios.txt")):
+        return
+    wanted = rules.radio_list()
+    headers = {"User-Agent": "moteur-iptv"}
+    with httpx.Client(timeout=30, follow_redirects=True, headers=headers) as c:
+        stations = _radio_api(c, "stations/search", {
+            "countrycode": "FR", "order": "clickcount", "reverse": "true",
+            "hidebroken": "true", "limit": "1000",
+        })
+
+    by_norm: dict[str, dict] = {}
+    for s in stations:  # déjà triées par popularité : on garde la plus écoutée
+        by_norm.setdefault(rules.norm(s.get("name", "")), s)
+
+    out = []
+    for i, name in enumerate(wanted):
+        key = rules.norm(name)
+        st = by_norm.get(key) or next(
+            (s for k, s in by_norm.items() if k.startswith(key)), None
+        )
+        if not st or not st.get("url_resolved"):
+            log.info("Radio introuvable : %s", name)
+            continue
+        out.append({
+            "stream_id": RADIO_BASE + i + 1,
+            "name": name,
+            "url": st["url_resolved"],
+            "logo": st.get("favicon") or "",
+        })
+
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False)
+    log.info("Radios : %d sur %d trouvées", len(out), len(wanted))
+
+
+# ---------------------------------------------------------------- accès
+
+def refresh() -> None:
+    """Met à jour les référentiels (sans bloquer si un site est indisponible)."""
+    rules.radio_list()  # crée radios.txt si absent
+    for fn in (_refresh_channels, _refresh_radios):
+        try:
+            fn()
+        except Exception as e:
+            log.warning("Référentiel non mis à jour (%s) : %s", fn.__name__, e)
+    load()
+
+
+def load() -> None:
+    global _channels, _radios
+    try:
+        with open(_path("ref_chaines.json"), encoding="utf-8") as f:
+            _channels = json.load(f)
+    except (OSError, ValueError):
+        _channels = {}
+    try:
+        with open(_path("ref_radios.json"), encoding="utf-8") as f:
+            _radios = json.load(f)
+    except (OSError, ValueError):
+        _radios = []
+
+
+def channel(name: str) -> dict | None:
+    key = rules.norm(name)
+    if not key:
+        return None
+    return _channels.get(key)  # égalité stricte : « tf1seriesfilms » ne matche pas « tf1 »
+
+
+def radios() -> list[dict]:
+    return _radios
+
+
+def radio_url(stream_id: int) -> str | None:
+    for r in _radios:
+        if r["stream_id"] == stream_id:
+            return r["url"]
+    return None

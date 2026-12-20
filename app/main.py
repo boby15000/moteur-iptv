@@ -1,0 +1,377 @@
+"""moteur-iptv : API compatible Xtream qui sert un catalogue nettoyé.
+
+Les applis se connectent ici ; les flux vidéo sont redirigés (302)
+directement vers le fournisseur, rien ne transite par le NAS.
+"""
+import asyncio
+import datetime as dt
+import gzip
+import json
+import logging
+import os
+import shutil
+from contextlib import asynccontextmanager
+from urllib.parse import urlparse
+
+import httpx
+from fastapi import FastAPI, Request
+from starlette.background import BackgroundTask
+from fastapi.responses import (
+    FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse,
+)
+
+from . import (
+    admin, alerts, cache, checker, config, db, epg, mirror, provider, refdata, settings, sync, tmdb,
+)
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+log = logging.getLogger("moteur")
+
+
+# ---------------------------------------------------------------- planif (NAS)
+
+async def _scheduler():
+    if db.get_meta("last_sync") is None:
+        await _safe_sync()
+    while True:
+        now = dt.datetime.now()
+        target = now.replace(hour=config.SYNC_HOUR, minute=0, second=0, microsecond=0)
+        if target <= now:
+            target += dt.timedelta(days=1)
+        await asyncio.sleep((target - now).total_seconds())
+        await _safe_sync()
+
+
+async def _safe_sync():
+    try:
+        stats = await asyncio.to_thread(sync.run)
+        log.info("Synchro terminée : %s", stats)
+        alerts.clear("fournisseur")
+    except Exception as e:
+        log.exception("Échec de la synchro")
+        alerts.send("fournisseur", "Fournisseur IPTV injoignable",
+                    f"La synchro de la nuit a échoué : {e}", 6)
+        return
+    for name, fn in (("Guide TV", epg.build), ("TMDB", tmdb.run)):
+        try:
+            stats = await asyncio.to_thread(fn)
+            log.info("%s terminé : %s", name, stats)
+        except Exception:
+            log.exception("Échec : %s", name)
+
+
+async def _check_scheduler():
+    """Toutes les 10 min : lance les tests si on est dans la plage horaire."""
+    while True:
+        await asyncio.sleep(600)
+        if checker.in_window():
+            try:
+                stats = await asyncio.to_thread(checker.run)
+                log.info("Tests terminés : %s", stats)
+            except Exception:
+                log.exception("Échec des tests")
+
+
+# ---------------------------------------------------------------- planif (miroir VPS)
+
+async def _mirror_loop():
+    while True:
+        await asyncio.to_thread(mirror.pull)
+        await asyncio.sleep(config.MIRROR_MINUTES * 60)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.init()
+    tmdb.init()
+    settings.load()
+    refdata.load()
+    await asyncio.to_thread(cache.rebuild)
+    if config.MODE == "miroir":
+        tasks = [asyncio.create_task(_mirror_loop())]
+    else:
+        tasks = [asyncio.create_task(_scheduler()), asyncio.create_task(_check_scheduler())]
+    yield
+    for t in tasks:
+        t.cancel()
+
+
+app = FastAPI(title="moteur-iptv", lifespan=lifespan, docs_url=None, redoc_url=None)
+app.include_router(admin.router)
+
+
+# ---------------------------------------------------------------- identifiants / profils
+
+def _profile(username: str | None, password: str | None) -> dict | None:
+    """Profil principal (identifiants du .env) ou profil secondaire (page de réglages)."""
+    if username == config.MOTEUR_USER and password == config.MOTEUR_PASS:
+        return {"identifiant": "", "admin": True, "user": username, "pass": password}
+    for p in settings.profiles():
+        if username == p["identifiant"] and password == p["mot_de_passe"]:
+            return {"identifiant": p["identifiant"], "admin": False, "user": username, "pass": password}
+    return None
+
+
+def _is_admin(username: str, password: str) -> bool:
+    p = _profile(username, password)
+    return bool(p and p["admin"])
+
+
+def _server_info() -> dict:
+    u = urlparse(config.PUBLIC_URL)
+    https = u.scheme == "https"
+    port = str(u.port or (443 if https else 80))
+    return {
+        "url": u.hostname,
+        "port": port if not https else "80",
+        "https_port": port if https else "443",
+        "server_protocol": u.scheme,
+        "rtmp_port": "0",
+        "timezone": "Europe/Paris",
+        "timestamp_now": int(dt.datetime.now().timestamp()),
+        "time_now": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def _user_info(profile: dict) -> dict:
+    info = json.loads(db.get_meta("user_info", "{}") or "{}")
+    info.update({
+        "username": profile["user"],
+        "password": profile["pass"],
+        "auth": 1,
+        "message": "moteur-iptv",
+    })
+    info.setdefault("status", "Active")
+    return info
+
+
+# ---------------------------------------------------------------- API Xtream
+
+LISTS = {
+    "get_live_categories": ("categories", "live"),
+    "get_vod_categories": ("categories", "vod"),
+    "get_series_categories": ("categories", "series"),
+    "get_live_streams": ("streams", "live"),
+    "get_vod_streams": ("streams", "vod"),
+    "get_series": ("streams", "series"),
+}
+
+# Actions transmises au fournisseur (fiches enrichies par TMDB)
+PASSTHROUGH = {"get_vod_info", "get_series_info", "get_short_epg", "get_simple_data_table"}
+
+
+def _gzip_ok(request: Request) -> bool:
+    return "gzip" in request.headers.get("accept-encoding", "")
+
+
+@app.api_route("/player_api.php", methods=["GET", "POST"])
+async def player_api(request: Request):
+    p = dict(request.query_params)
+    if request.method == "POST":
+        p.update(dict(await request.form()))
+
+    profile = _profile(p.get("username"), p.get("password"))
+    if not profile:
+        return JSONResponse({"user_info": {"auth": 0}})
+    pid = profile["identifiant"]
+
+    action = p.get("action")
+    if not action:
+        return {"user_info": _user_info(profile), "server_info": _server_info()}
+
+    if action in LISTS:
+        what, kind = LISTS[action]
+        if what == "categories":
+            raw, gz = cache.get(("cat", kind, pid))
+        else:
+            raw, gz = cache.get(("list", kind, p.get("category_id") or None, pid))
+        if _gzip_ok(request):
+            return Response(gz, media_type="application/json", headers={"Content-Encoding": "gzip"})
+        return Response(raw, media_type="application/json")
+
+    if action in PASSTHROUGH:
+        extra = {k: v for k, v in p.items() if k not in ("username", "password", "action")}
+        resp = await provider.aget(action, **extra)
+        if action == "get_vod_info" and p.get("vod_id"):
+            return tmdb.enrich_vod_info(p["vod_id"], resp)
+        if action == "get_series_info" and p.get("series_id"):
+            return await asyncio.to_thread(tmdb.enrich_series_info, p["series_id"], resp)
+        return resp
+
+    return JSONResponse([], status_code=200)
+
+
+@app.get("/xmltv.php")
+async def xmltv(request: Request, username: str = "", password: str = ""):
+    if not _profile(username, password):
+        return PlainTextResponse("Accès refusé", status_code=401)
+    if epg.available():
+        if _gzip_ok(request):
+            return FileResponse(epg.path(), media_type="application/xml",
+                                headers={"Content-Encoding": "gzip"})
+
+        def unzip():
+            with gzip.open(epg.path(), "rb") as f:
+                while chunk := f.read(65536):
+                    yield chunk
+        return StreamingResponse(unzip(), media_type="application/xml")
+    url = f"{config.PROVIDER_URL}/xmltv.php?username={config.PROVIDER_USER}&password={config.PROVIDER_PASS}"
+    return RedirectResponse(url, status_code=302)
+
+
+@app.get("/get.php")
+async def m3u(username: str = "", password: str = ""):
+    """Playlist M3U (chaînes + films du profil)."""
+    profile = _profile(username, password)
+    if not profile:
+        return PlainTextResponse("Accès refusé", status_code=401)
+
+    base = config.PUBLIC_URL
+    lines = [f'#EXTM3U url-tvg="{base}/xmltv.php?username={username}&password={password}"']
+    for kind in ("live", "vod"):
+        cats, items = cache.structured(kind, profile["identifiant"])
+        names = {str(c["category_id"]): c["category_name"] for c in cats}
+        for it in items:
+            sid = it.get("stream_id")
+            if kind == "live":
+                url = f"{base}/live/{username}/{password}/{sid}.ts"
+            else:
+                ext = it.get("container_extension") or "mp4"
+                url = f"{base}/movie/{username}/{password}/{sid}.{ext}"
+            name = str(it.get("name", "")).replace(",", " ")
+            lines.append(
+                f'#EXTINF:-1 tvg-id="{it.get("epg_channel_id") or ""}" tvg-name="{name}" '
+                f'tvg-logo="{it.get("stream_icon") or ""}" '
+                f'group-title="{names.get(str(it.get("category_id")), "")}",{name}'
+            )
+            lines.append(url)
+
+    return PlainTextResponse("\n".join(lines) + "\n", media_type="audio/x-mpegurl")
+
+
+# ---------------------------------------------------------------- flux (302 + bascule)
+
+def _radio(stream_file: str) -> str | None:
+    try:
+        sid = int(stream_file.split(".")[0])
+    except ValueError:
+        return None
+    return refdata.radio_url(sid) if sid >= refdata.RADIO_BASE else None
+
+
+async def _responds(client: httpx.AsyncClient, url: str, kind: str) -> bool:
+    headers = {"Range": "bytes=0-1023"} if kind == "movie" else {}
+    try:
+        async with client.stream("GET", url, headers=headers) as r:
+            if r.status_code >= 400:
+                return False
+            async for chunk in r.aiter_bytes():
+                return bool(chunk)
+    except Exception:
+        return False
+    return False
+
+
+async def _target(kind: str, stream_file: str) -> str:
+    """URL du fournisseur : la meilleure version qui répond (sinon la première)."""
+    sid, _, ext = stream_file.partition(".")
+    versions = cache.variants(kind, sid) if kind in ("live", "movie") else []
+    if not versions:
+        return provider.stream_url(kind, stream_file)
+
+    def url(v):  # en direct on garde l'extension demandée par l'appli (ts / m3u8)
+        return provider.stream_url(kind, f"{v[0]}.{ext or v[1]}" if kind == "live" else f"{v[0]}.{v[1]}")
+
+    if config.ZAP_CHECK:
+        timeout = httpx.Timeout(3.0, connect=2.0)
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            for v in versions:
+                if await _responds(client, url(v), kind):
+                    return url(v)
+    return url(versions[0])
+
+
+@app.get("/{kind}/{username}/{password}/{stream_file}")
+async def stream(kind: str, username: str, password: str, stream_file: str):
+    if kind not in ("live", "movie", "series", "timeshift"):
+        return PlainTextResponse("Introuvable", status_code=404)
+    if not _profile(username, password):
+        return PlainTextResponse("Accès refusé", status_code=401)
+    radio = _radio(stream_file)
+    if radio:
+        return RedirectResponse(radio, status_code=302)
+    return RedirectResponse(await _target(kind, stream_file), status_code=302)
+
+
+@app.get("/{username}/{password}/{stream_file}")
+async def stream_short(username: str, password: str, stream_file: str):
+    """Forme courte utilisée par certaines applis pour le direct."""
+    if not _profile(username, password):
+        return PlainTextResponse("Accès refusé", status_code=401)
+    radio = _radio(stream_file)
+    if radio:
+        return RedirectResponse(radio, status_code=302)
+    return RedirectResponse(await _target("live", stream_file), status_code=302)
+
+
+# ---------------------------------------------------------------- admin (JSON)
+
+def _deny():
+    return PlainTextResponse("Accès refusé", status_code=401)
+
+
+@app.get("/admin/status")
+async def status(username: str = "", password: str = ""):
+    if not _is_admin(username, password):
+        return _deny()
+    last = db.get_meta("last_sync")
+    return {
+        "mode": config.MODE,
+        "derniere_synchro": dt.datetime.fromtimestamp(int(last)).isoformat() if last else None,
+        "stats": json.loads(db.get_meta("last_stats", "{}") or "{}"),
+        "tests": checker.stats(),
+        "tmdb": tmdb.stats() if tmdb.enabled() else "clé absente",
+        "radios": len(refdata.radios()),
+        "guide_tv": epg.available(),
+        "profils": [p["identifiant"] for p in settings.profiles()],
+    }
+
+
+@app.get("/admin/sync")
+async def force_sync(username: str = "", password: str = ""):
+    if not _is_admin(username, password):
+        return _deny()
+    return await asyncio.to_thread(sync.run)
+
+
+@app.get("/admin/check")
+async def force_check(username: str = "", password: str = "", limit: int = 20):
+    """Teste immédiatement `limit` flux (hors plage horaire)."""
+    if not _is_admin(username, password):
+        return _deny()
+    return await asyncio.to_thread(checker.run, limit)
+
+
+@app.get("/admin/tmdb")
+async def force_tmdb(username: str = "", password: str = "", limit: int = 50):
+    """Enrichit immédiatement `limit` films/séries via TMDB."""
+    if not _is_admin(username, password):
+        return _deny()
+    return await asyncio.to_thread(tmdb.run, limit)
+
+
+@app.get("/admin/epg")
+async def force_epg(username: str = "", password: str = ""):
+    if not _is_admin(username, password):
+        return _deny()
+    return await asyncio.to_thread(epg.build)
+
+
+@app.get("/admin/export")
+async def export(username: str = "", password: str = ""):
+    """Archive utilisée par le miroir de secours (VPS)."""
+    if not _is_admin(username, password):
+        return _deny()
+    path = await asyncio.to_thread(mirror.export)
+    return FileResponse(path, media_type="application/gzip", filename="moteur-export.tar.gz",
+                        background=BackgroundTask(shutil.rmtree, os.path.dirname(path), True))

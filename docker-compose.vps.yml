@@ -1,0 +1,39 @@
+# VPS (miroir de secours) — docker compose -f docker-compose.vps.yml up -d
+services:
+  moteur-iptv:
+    image: ghcr.io/boby15000/moteur-iptv:latest
+    container_name: moteur-iptv
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      - MODE=miroir
+    volumes:
+      - ./data:/data
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+
+  # Connecteur du tunnel Cloudflare « moteur » (le même tourne sur le VPS)
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: moteur-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN}
+    depends_on:
+      - moteur-iptv
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+
+  # Vérifie toutes les 5 min s'il existe une nouvelle image et redémarre le moteur
+  watchtower:
+    image: nickfedor/watchtower:latest
+    container_name: moteur-watchtower
+    restart: unless-stopped
+    environment:
+      - TZ=Europe/Paris
+      - WATCHTOWER_LABEL_ENABLE=true
+      - WATCHTOWER_POLL_INTERVAL=300
+      - WATCHTOWER_CLEANUP=true
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
