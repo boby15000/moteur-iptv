@@ -171,7 +171,8 @@ def _tab_home(disabled: str) -> str:
 </div>
 <div class="card"><h2>Actions rapides</h2><p class="hint">Elles tournent en arrière-plan : reviens dans quelques minutes pour voir le résultat.</p>
 <form method="post" action="/reglages/action" data-busy><div class="actions">{buttons}</div></form></div>
-<a href="/deconnexion" class="btn ghost mobile-only">{ICONS["logout"]}Se déconnecter</a>"""
+<a href="/deconnexion" class="btn ghost mobile-only">{ICONS["logout"]}Se déconnecter</a>
+<p class="hint mobile-only" style="margin-top:14px">moteur-iptv · version {E(config.VERSION)}</p>"""
 
 
 def _sortable(action: str, items: list[str], placeholder: str, disabled: str) -> str:
@@ -432,7 +433,8 @@ async def page(msg: str = "", q: str = ""):
     return HTMLResponse(f"""<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f1115">
 <title>moteur-iptv</title><style>{CSS}</style></head><body>
-<div class="app"><nav class="side"><div class="brand"><div class="logo">{ICONS["logo"]}</div>moteur-iptv</div>{nav}</nav>
+<div class="app"><nav class="side"><div class="brand"><div class="logo">{ICONS["logo"]}</div>moteur-iptv</div>{nav}
+<div class="ver">Version {E(config.VERSION)}{" · miroir" if config.MODE == "miroir" else ""}</div></nav>
 <main>{banner}{body}</main></div>{toast}
 <template id="tpl-item">{_li("")}</template><template id="ic-x">{ICONS["x"]}</template>
 <script>{JS}</script></body></html>""")
@@ -559,7 +561,8 @@ def _login_page(error: str = "") -> HTMLResponse:
 <div><label class="f" for="u">Identifiant</label><input type="text" id="u" name="identifiant" autocomplete="username" autocapitalize="off" required autofocus></div>
 <div><label class="f" for="p">Mot de passe</label><div class="pw"><input type="password" id="p" name="mot_de_passe" autocomplete="current-password" required>
 <button type="button" title="Afficher" onclick="const i=document.getElementById('p');i.type=i.type==='password'?'text':'password'">{ICONS["eye"]}</button></div></div>
-<button class="btn">Se connecter</button></form></div></div></body></html>""")
+<button class="btn">Se connecter</button></form>
+<p class="hint" style="text-align:center;margin:16px 0 0">Version {E(config.VERSION)}</p></div></div></body></html>""")
 
 
 @router.get("/connexion", response_class=HTMLResponse)

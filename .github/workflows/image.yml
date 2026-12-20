@@ -30,8 +30,10 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64
+          build-args: |
+            APP_VERSION=1.0.${{ github.run_number }}
           tags: |
             ghcr.io/boby15000/moteur-iptv:latest
-            ghcr.io/boby15000/moteur-iptv:${{ github.sha }}
+            ghcr.io/boby15000/moteur-iptv:1.0.${{ github.run_number }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

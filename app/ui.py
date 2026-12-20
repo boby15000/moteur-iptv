@@ -25,6 +25,7 @@ nav.side a:hover{background:var(--panel2);color:var(--text)}
 nav.side a.active{background:rgba(91,140,255,.14);color:var(--text)}
 nav.side a.active svg{color:var(--accent)}
 nav.side a.logout{margin-top:24px}
+nav.side .ver{color:var(--muted);font-size:12px;padding:14px 12px 0}
 nav.side a .count{margin-left:auto;background:var(--bad);color:#fff;font-size:12px;
   padding:1px 7px;border-radius:20px}
 main{flex:1;padding:28px 32px 100px;max-width:1100px}
@@ -147,6 +148,7 @@ svg{width:20px;height:20px;flex-shrink:0}
     display:flex;justify-content:space-around;border-right:0;border-top:1px solid var(--line);z-index:10}
   .brand{display:none}
   nav.side a.logout{display:none}
+  nav.side .ver{display:none}
   .mobile-only{display:inline-flex!important}
   nav.side a{flex-direction:column;gap:3px;font-size:10.5px;padding:7px 4px;margin:0;flex:1;text-align:center}
   nav.side a.logout{margin-top:24px}

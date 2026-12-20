@@ -351,6 +351,7 @@ async def status(username: str = "", password: str = ""):
         return _deny()
     last = db.get_meta("last_sync")
     return {
+        "version": config.VERSION,
         "mode": config.MODE,
         "derniere_synchro": dt.datetime.fromtimestamp(int(last)).isoformat() if last else None,
         "stats": json.loads(db.get_meta("last_stats", "{}") or "{}"),

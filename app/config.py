@@ -1,6 +1,10 @@
 import os
 
 
+# Numéro de version, écrit automatiquement à chaque publication (GitHub Actions)
+VERSION = os.environ.get("APP_VERSION", "dev")
+
+
 def _env(name: str, default: str | None = None) -> str:
     value = os.environ.get(name, default)
     if value is None or value == "":
