@@ -11,7 +11,7 @@ import logging
 import os
 import shutil
 from contextlib import asynccontextmanager
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 import httpx
 from fastapi import FastAPI, Request
@@ -294,6 +294,26 @@ async def _target(kind: str, stream_file: str) -> str:
                 if await _responds(client, url(v), kind):
                     return url(v)
     return url(versions[0])
+
+
+@app.get("/timeshift/{username}/{password}/{duration}/{start}/{stream_file}")
+async def timeshift(username: str, password: str, duration: str, start: str, stream_file: str):
+    """Replay (catch-up) : redirigé tel quel vers le fournisseur."""
+    if not _profile(username, password):
+        return PlainTextResponse("Accès refusé", status_code=401)
+    return RedirectResponse(
+        f"{config.PROVIDER_URL}/timeshift/{config.PROVIDER_USER}/{config.PROVIDER_PASS}/{duration}/{start}/{stream_file}",
+        status_code=302,
+    )
+
+
+@app.get("/streaming/timeshift.php")
+async def timeshift_php(request: Request):
+    p = dict(request.query_params)
+    if not _profile(p.get("username"), p.get("password")):
+        return PlainTextResponse("Accès refusé", status_code=401)
+    p.update({"username": config.PROVIDER_USER, "password": config.PROVIDER_PASS})
+    return RedirectResponse(f"{config.PROVIDER_URL}/streaming/timeshift.php?{urlencode(p)}", status_code=302)
 
 
 @app.get("/{kind}/{username}/{password}/{stream_file}")
