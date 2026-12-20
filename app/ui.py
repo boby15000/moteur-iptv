@@ -16,16 +16,22 @@ button,input,select,textarea{font:inherit;color:inherit}
 .app{display:flex;min-height:100vh}
 nav.side{width:230px;background:var(--panel);border-right:1px solid var(--line);
   padding:20px 12px;position:sticky;top:0;height:100vh;flex-shrink:0}
-.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px;padding:0 10px 22px}
-.brand .logo{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;
-  background:linear-gradient(135deg,var(--accent),#a06bff)}
+.brand{display:flex;align-items:center;gap:12px;padding:2px 8px 24px}
+.brand .logo{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;flex-shrink:0;
+  background:linear-gradient(135deg,#5b8cff 0%,#8a6bff 55%,#ff6bb0 100%);box-shadow:0 6px 18px rgba(91,140,255,.35)}
+.brand .logo svg{width:22px;height:22px;color:#fff}
+.brand .bn{font-weight:800;font-size:19px;letter-spacing:.2px;line-height:1.1}
+.brand .bn span{background:linear-gradient(90deg,#5b8cff,#b07bff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.brand .bv{color:var(--muted);font-size:12px;margin-top:3px;font-variant-numeric:tabular-nums}
+.brand.big .logo{width:52px;height:52px;border-radius:14px}.brand.big .logo svg{width:28px;height:28px}
+.brand.big .bn{font-size:24px}.brand.big .bv{font-size:13px}
+.brand.mhead{display:none}
 nav.side a{display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:10px;
   color:var(--muted);text-decoration:none;margin-bottom:2px;font-weight:500}
 nav.side a:hover{background:var(--panel2);color:var(--text)}
 nav.side a.active{background:rgba(91,140,255,.14);color:var(--text)}
 nav.side a.active svg{color:var(--accent)}
 nav.side a.logout{margin-top:24px}
-nav.side .ver{color:var(--muted);font-size:12px;padding:14px 12px 0}
 nav.side a .count{margin-left:auto;background:var(--bad);color:#fff;font-size:12px;
   padding:1px 7px;border-radius:20px}
 main{flex:1;padding:28px 32px 100px;max-width:1100px}
@@ -146,9 +152,9 @@ svg{width:20px;height:20px;flex-shrink:0}
 @media (max-width:820px){
   nav.side{position:fixed;bottom:0;top:auto;left:0;right:0;width:auto;height:auto;padding:6px;
     display:flex;justify-content:space-around;border-right:0;border-top:1px solid var(--line);z-index:10}
-  .brand{display:none}
+  nav.side .brand{display:none}
+  .brand.mhead{display:flex;padding:0 0 18px}
   nav.side a.logout{display:none}
-  nav.side .ver{display:none}
   .mobile-only{display:inline-flex!important}
   nav.side a{flex-direction:column;gap:3px;font-size:10.5px;padding:7px 4px;margin:0;flex:1;text-align:center}
   nav.side a.logout{margin-top:24px}
@@ -161,9 +167,10 @@ nav.side a .count{position:absolute;margin:0 0 0 18px;font-size:10px;padding:0 5
 JS = r"""
 // --- onglets ---
 function show(tab){
-  document.querySelectorAll('section.tab').forEach(s=>s.classList.toggle('show',s.id===tab));
+  document.querySelectorAll('section.tab').forEach(s=>s.classList.toggle('show',s.id==='tab-'+tab));
   document.querySelectorAll('nav.side a').forEach(a=>a.classList.toggle('active',a.dataset.tab===tab));
   history.replaceState(null,'','#'+tab);
+  window.scrollTo(0,0);
 }
 document.querySelectorAll('nav.side a[data-tab]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();show(a.dataset.tab)}));
 show((location.hash||'#accueil').slice(1));

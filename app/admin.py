@@ -95,6 +95,14 @@ async def _background(fn, *args):
 E = html.escape
 
 
+def _brand(cls: str = "brand") -> str:
+    """Titre de l'interface : logo, nom et version en dessous."""
+    mirror = " · miroir" if config.MODE == "miroir" else ""
+    return (f'<div class="{cls}"><div class="logo">{ICONS["logo"]}</div>'
+            f'<div class="bt"><div class="bn">Moteur <span>IPTV</span></div>'
+            f'<div class="bv">Version {E(config.VERSION)}{mirror}</div></div></div>')
+
+
 def _lines(name: str) -> list[str]:
     return [l.strip() for l in _read(name).splitlines() if l.strip() and not l.startswith("#")]
 
@@ -171,8 +179,7 @@ def _tab_home(disabled: str) -> str:
 </div>
 <div class="card"><h2>Actions rapides</h2><p class="hint">Elles tournent en arrière-plan : reviens dans quelques minutes pour voir le résultat.</p>
 <form method="post" action="/reglages/action" data-busy><div class="actions">{buttons}</div></form></div>
-<a href="/deconnexion" class="btn ghost mobile-only">{ICONS["logout"]}Se déconnecter</a>
-<p class="hint mobile-only" style="margin-top:14px">moteur-iptv · version {E(config.VERSION)}</p>"""
+<a href="/deconnexion" class="btn ghost mobile-only">{ICONS["logout"]}Se déconnecter</a>"""
 
 
 def _sortable(action: str, items: list[str], placeholder: str, disabled: str) -> str:
@@ -429,13 +436,12 @@ async def page(msg: str = "", q: str = ""):
         "fiches": _tab_fiches(q, disabled),
         "pannes": _tab_dead(disabled),
     }
-    body = "".join(f'<section class="tab" id="{k}">{v}</section>' for k, v in sections.items())
+    body = "".join(f'<section class="tab" id="tab-{k}">{v}</section>' for k, v in sections.items())
     return HTMLResponse(f"""<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f1115">
-<title>moteur-iptv</title><style>{CSS}</style></head><body>
-<div class="app"><nav class="side"><div class="brand"><div class="logo">{ICONS["logo"]}</div>moteur-iptv</div>{nav}
-<div class="ver">Version {E(config.VERSION)}{" · miroir" if config.MODE == "miroir" else ""}</div></nav>
-<main>{banner}{body}</main></div>{toast}
+<title>Moteur IPTV</title><style>{CSS}</style></head><body>
+<div class="app"><nav class="side">{_brand()}{nav}</nav>
+<main>{_brand("brand mhead")}{banner}{body}</main></div>{toast}
 <template id="tpl-item">{_li("")}</template><template id="ic-x">{ICONS["x"]}</template>
 <script>{JS}</script></body></html>""")
 
@@ -544,25 +550,24 @@ def _login_page(error: str = "") -> HTMLResponse:
     err = f'<div class="err">{E(error)}</div>' if error else ""
     return HTMLResponse(f"""<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f1115">
-<title>Connexion · moteur-iptv</title><style>{CSS}
+<title>Connexion · Moteur IPTV</title><style>{CSS}
 .login{{min-height:100vh;display:grid;place-items:center;padding:20px}}
 .login .card{{width:100%;max-width:380px;padding:28px}}
-.login .brand{{display:flex!important;justify-content:center;padding:0 0 6px;font-size:20px}}
-.login .brand .logo{{width:42px;height:42px}}
+.login .brand{{display:flex!important;justify-content:center;padding:0 0 14px}}
+
 .login .sub{{text-align:center}}
 .login .fields{{display:grid;gap:14px;margin-top:8px}}
 .login .btn{{width:100%;justify-content:center;padding:12px}}
 .err{{background:rgba(255,107,107,.12);border:1px solid rgba(255,107,107,.35);color:#ffb3b3;
   border-radius:10px;padding:10px 12px;font-size:14px}}
 </style></head><body><div class="login"><div class="card">
-<div class="brand"><div class="logo">{ICONS["logo"]}</div>moteur-iptv</div>
+{_brand("brand big")}
 <p class="sub">Connecte-toi pour gérer ton catalogue.</p>
 <form method="post" action="/connexion" class="fields">{err}
 <div><label class="f" for="u">Identifiant</label><input type="text" id="u" name="identifiant" autocomplete="username" autocapitalize="off" required autofocus></div>
 <div><label class="f" for="p">Mot de passe</label><div class="pw"><input type="password" id="p" name="mot_de_passe" autocomplete="current-password" required>
 <button type="button" title="Afficher" onclick="const i=document.getElementById('p');i.type=i.type==='password'?'text':'password'">{ICONS["eye"]}</button></div></div>
-<button class="btn">Se connecter</button></form>
-<p class="hint" style="text-align:center;margin:16px 0 0">Version {E(config.VERSION)}</p></div></div></body></html>""")
+<button class="btn">Se connecter</button></form></div></div></body></html>""")
 
 
 @router.get("/connexion", response_class=HTMLResponse)
