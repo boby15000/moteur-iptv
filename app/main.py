@@ -100,6 +100,11 @@ app = FastAPI(title="moteur-iptv", lifespan=lifespan, docs_url=None, redoc_url=N
 app.include_router(admin.router)
 
 
+@app.get("/", include_in_schema=False)
+async def home():
+    return RedirectResponse("/reglages", status_code=302)
+
+
 # ---------------------------------------------------------------- identifiants / profils
 
 def _profile(username: str | None, password: str | None) -> dict | None:
