@@ -32,8 +32,7 @@ services:
       - WATCHTOWER_LABEL_ENABLE=true
       - WATCHTOWER_POLL_INTERVAL=300
       - WATCHTOWER_CLEANUP=true
-      # Connexion à GitHub (ghcr.io) : sans elle, Watchtower reçoit une erreur 401
-      - REPO_USER=${WATCHTOWER_USER}
-      - REPO_PASS=${WATCHTOWER_TOKEN}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      # Connexion à GitHub (« sudo docker login ghcr.io ») : sans elle, Watchtower reçoit une erreur 401
+      - /root/.docker/config.json:/config.json:ro
