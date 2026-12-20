@@ -59,7 +59,8 @@ KEEP_KEYWORDS = [
 ]
 
 # Bascule automatique : vérifier qu'une version répond avant d'y envoyer l'appli
-ZAP_CHECK = _env("ZAP_CHECK", "true").lower() == "true"
+# auto = seulement si l'abonnement autorise au moins 2 connexions (sinon la vérification fait refuser la lecture)
+ZAP_CHECK = _env("ZAP_CHECK", "auto").lower()
 
 # Guide TV : nombre de jours gardés
 EPG_DAYS = int(_env("EPG_DAYS", "3"))

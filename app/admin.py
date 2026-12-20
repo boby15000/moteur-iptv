@@ -12,7 +12,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import cache, checker, config, db, epg, refdata, settings, sync, tmdb
+from . import cache, catalog, checker, config, db, epg, extras, health, mdblist, refdata, settings, sync, tmdb
 from .ui import CSS, ICONS, JS
 
 log = logging.getLogger("moteur.reglages")
@@ -118,7 +118,12 @@ def _health() -> tuple[str, str, str]:
     exp = info.get("exp_date")
     days = (int(exp) - time.time()) / 86400 if str(exp or "").isdigit() else None
     if not config.provider_ready():
-        return "bad", "Fournisseur non configuré", "Saisis tes codes Xtream dans l'onglet « Fournisseur »."
+        return "bad", "Fournisseur non configuré", "Saisis tes codes Xtream dans l'onglet « Comptes »."
+    level, h_title, h_detail = health.status()
+    if level == "total":
+        return "bad", h_title, h_detail
+    if level == "partiel":
+        return "warn", h_title, h_detail
     if not last:
         return "warn", "Première synchronisation en cours", "Le catalogue sera prêt dans quelques minutes."
     if time.time() - int(last) > 36 * 3600:
@@ -134,6 +139,19 @@ def _stat(icon: str, label: str, value, sub: str = "") -> str:
             f'<div class="v">{E(str(value))}</div><div class="s">{E(sub)}</div></div>')
 
 
+def _changelog_html() -> str:
+    log_ = extras.changelog(30)
+    if not log_:
+        return ""
+    days = "".join(
+        f'<div class="clog"><b>{E(time.strftime("%d/%m/%Y", time.strptime(d, "%Y-%m-%d")))}</b><ul>'
+        + "".join(f"<li>{E(m)}</li>" for m in msgs) + "</ul></div>"
+        for d, msgs in log_
+    )
+    return (f'<div class="card"><details><summary><h2 style="display:inline">Nouveautés des versions</h2></summary>'
+            f'<div style="margin-top:12px">{days}</div></details></div>')
+
+
 def _tab_home(disabled: str) -> str:
     cls, title, detail = _health()
     stats = json.loads(db.get_meta("last_stats", "{}") or "{}")
@@ -141,17 +159,28 @@ def _tab_home(disabled: str) -> str:
     total = t["testes"] + t["restants"]
     pct = int(100 * t["testes"] / total) if total else 0
     tm = tmdb.stats() if tmdb.enabled() else None
+    md = mdblist.stats() if mdblist.enabled() else None
+    active, max_cons = health.connections()
     g = lambda k: stats.get(k, {}).get("gardés", "—")
     tot = lambda k: stats.get(k, {}).get("total")
 
     def sub(k):
         return f"sur {tot(k)} chez le fournisseur" if tot(k) else ""
 
+    old = extras.new_version_seen()
+    upd = (f'<div class="banner ok">Mise à jour installée : <b>version {E(config.VERSION)}</b>'
+           f'{f" (avant : {E(old)})" if old else ""}. Le détail est dans « Nouveautés des versions », en bas de page.</div>'
+           if old is not None and config.VERSION != "dev" else "")
+    paused = '<p class="hint" style="color:var(--warn)">En pause pendant 30 min : le fournisseur a refusé une connexion.</p>' \
+        if health.tests_paused() else ""
+
     actions = [
         ("sync", "sync", "Synchroniser", "Récupère le catalogue du fournisseur maintenant."),
         ("check", "check", "Tester 20 flux", "Vérifie tout de suite 20 chaînes ou films."),
         ("tmdb", "star", "Compléter les fiches", "Cherche 50 films/séries sur TMDB."),
+        ("notes", "star", "Récupérer les notes", "Notes IMDb, Rotten Tomatoes… (MDBList)."),
         ("epg", "guide", "Refaire le guide TV", "Reconstruit le programme TV allégé."),
+        ("rapport", "bell", "Envoyer le rapport", "Reçois tout de suite le résumé de la semaine."),
     ]
     buttons = "".join(
         f'<button class="action" name="action" value="{v}"{disabled}><div class="ic">{ICONS[i]}</div>'
@@ -159,7 +188,7 @@ def _tab_home(disabled: str) -> str:
         for v, i, t1, t2 in actions
     )
     return f"""
-<h1>Tableau de bord</h1><p class="sub">L'état de ton catalogue en un coup d'œil.</p>
+<h1>Tableau de bord</h1><p class="sub">L'état de ton catalogue en un coup d'œil.</p>{upd}
 <div class="card health"><div class="dot {cls}"></div><div><div class="t">{E(title)}</div><div class="m">{E(detail)}</div></div></div>
 <div class="grid">
   {_stat("tv", "Chaînes", g("live"), sub("live"))}
@@ -168,17 +197,19 @@ def _tab_home(disabled: str) -> str:
   {_stat("radio", "Radios", len(refdata.radios()), "françaises, avec logos")}
 </div>
 <div class="card"><h2>Vérification des flux</h2>
-  <p class="hint">Chaque nuit, entre {config.CHECK_START} h et {config.CHECK_END} h, le moteur teste les flux un par un.</p>
+  <p class="hint">Chaque nuit, entre {config.CHECK_START} h et {config.CHECK_END} h, le moteur teste les flux un par un.</p>{paused}
   <div class="bar"><i style="width:{pct}%"></i></div>
   <div class="row" style="color:var(--muted);font-size:13.5px"><span>{t["testes"]} testés · {t["restants"]} restants</span>
   <span style="text-align:right">{t["morts"]} en panne retirés</span></div></div>
 <div class="grid">
+  {_stat("server", "Connexions", f"{active}/{max_cons}" if max_cons else "—", "utilisées en ce moment")}
   {_stat("star", "Fiches TMDB", tm["trouves"] if tm else "—", f'{tm["introuvables"]} introuvables' if tm else "clé TMDB absente")}
+  {_stat("star", "Notes", md["notes"] if md else "—", f'{md["aujourdhui"]}/{md["quota"]} demandes aujourd\'hui' if md else "clé MDBList absente")}
   {_stat("guide", "Guide TV", "Prêt" if epg.available() else "—", f"{config.EPG_DAYS} jours de programmes")}
-  {_stat("users", "Profils", len(settings.profiles()) + 1, "dont le profil principal")}
 </div>
 <div class="card"><h2>Actions rapides</h2><p class="hint">Elles tournent en arrière-plan : reviens dans quelques minutes pour voir le résultat.</p>
 <form method="post" action="/reglages/action" data-busy><div class="actions">{buttons}</div></form></div>
+{_changelog_html()}
 <a href="/deconnexion" class="btn ghost mobile-only">{ICONS["logout"]}Se déconnecter</a>"""
 
 
@@ -197,13 +228,41 @@ def _li(name: str) -> str:
             f'<button type="button" class="mv del" title="Retirer">{ICONS["x"]}</button></li>')
 
 
-def _tab_channels(disabled: str) -> str:
+def _blocks_html(kind: str, disabled: str) -> str:
+    pref = settings.get("rubriques", {}).get(kind, {})
+    default = catalog.block_names(kind)
+    names = dict(default)
+    order = [k for k in pref.get("ordre", []) if k in names] + [k for k, _ in default if k not in pref.get("ordre", [])]
+    hidden = set(pref.get("masques", []))
+    lis = "".join(
+        f'<li><span class="name">{E(names[k])}</span>'
+        f'<label class="switch"><input type="checkbox" name="{kind}_visible" value="{k}"{"" if k in hidden else " checked"}{disabled}> visible</label>'
+        f'<button type="button" class="mv up" title="Monter">{ICONS["up"]}</button>'
+        f'<button type="button" class="mv down" title="Descendre">{ICONS["down"]}</button>'
+        f'<input type="hidden" name="{kind}_ordre" value="{k}"></li>'
+        for k in order
+    )
+    return f'<ul class="sortable simple">{lis}</ul>'
+
+
+def _tab_rangement(disabled: str) -> str:
     chips = "".join(
         f'<span class="chip"><span>{E(w)}</span><button type="button" title="Retirer">{ICONS["x"]}</button></span>'
         for w in config.KEEP_KEYWORDS
     )
+    found = {r["name"] for r in refdata.radios()}
+    wanted = _lines("radios.txt")
+    missing = [w for w in wanted if w not in found]
+    miss = (f'<p class="hint" style="color:var(--warn)">Introuvables pour l\'instant : {E(", ".join(missing))}</p>'
+            if missing and found else "")
     return f"""
-<h1>Chaînes</h1><p class="sub">Ordre d'affichage et chaînes à garder.</p>
+<h1>Rangement</h1><p class="sub">L'ordre et le contenu de ce que voient tes applis.</p>
+<div class="card"><h2>Rubriques des films et des séries</h2>
+<p class="hint">Change l'ordre avec les flèches, décoche ce que tu ne veux pas voir dans tes applis.</p>
+<form method="post" action="/reglages/rubriques"><div class="row" style="align-items:flex-start">
+<div style="min-width:260px"><label class="f">Films</label>{_blocks_html("vod", disabled)}</div>
+<div style="min-width:260px"><label class="f">Séries</label>{_blocks_html("series", disabled)}</div></div>
+<div class="savebar"><button class="btn"{disabled}>{ICONS["check"]}Enregistrer</button></div></form></div>
 <div class="card"><h2>Ordre des chaînes TNT</h2>
 <p class="hint">Glisse les chaînes, ou utilise les flèches. Celles de cette liste forment le groupe « TNT », dans cet ordre.</p>
 {_sortable("/reglages/ordre", _lines("ordre_chaines.txt"), "Nom d'une chaîne, ex. Paris Première", disabled)}</div>
@@ -212,18 +271,8 @@ def _tab_channels(disabled: str) -> str:
 <form method="post" action="/reglages/mots"><div data-chips><div class="chips">{chips}</div>
 <div class="add"><input type="text" placeholder="Ex. disney, james bond…"{disabled}><button type="button" class="btn ghost"{disabled}>{ICONS["plus"]}Ajouter</button></div>
 <textarea name="texte" hidden></textarea>
-<div class="savebar"><button class="btn"{disabled}>{ICONS["check"]}Enregistrer</button></div></div></form></div>"""
-
-
-def _tab_radios(disabled: str) -> str:
-    found = {r["name"] for r in refdata.radios()}
-    wanted = _lines("radios.txt")
-    missing = [w for w in wanted if w not in found]
-    miss = (f'<p class="hint" style="color:var(--warn)">Introuvables pour l\'instant : {E(", ".join(missing))}</p>'
-            if missing and found else "")
-    return f"""
-<h1>Radios</h1><p class="sub">Les radios françaises proposées dans le groupe « Radios ».</p>
-<div class="card"><h2>Radios à garder</h2>
+<div class="savebar"><button class="btn"{disabled}>{ICONS["check"]}Enregistrer</button></div></div></form></div>
+<div class="card"><h2>Radios</h2>
 <p class="hint">Le flux et le logo de chaque radio sont trouvés automatiquement. Écris le nom tel qu'on le connaît (ex. « Nostalgie »).</p>{miss}
 {_sortable("/reglages/radios", wanted, "Nom d'une radio, ex. Radio Nova", disabled)}</div>"""
 
@@ -259,39 +308,103 @@ def _tab_profiles(disabled: str) -> str:
 <template id="tpl-profile">{_profile_card({})}</template>"""
 
 
-def _tab_fiches(q: str, disabled: str) -> str:
-    results = ""
-    if q:
-        with db.session() as conn:
-            rows = conn.execute(
-                "SELECT s.type, s.id, s.name, t.data FROM streams s "
-                "LEFT JOIN tmdb t ON t.type = s.type AND t.id = s.id "
-                "WHERE s.type IN ('vod', 'series') AND s.keep = 1 AND s.name LIKE ? LIMIT 30",
-                (f"%{q}%",),
-            ).fetchall()
-        cards = []
-        for r in rows:
-            cur = json.loads(r["data"]) if r["data"] else None
-            poster = f'<img src="{E(cur["poster"])}" alt="" loading="lazy">' if cur and cur.get("poster") else '<div class="noposter">Pas d\'affiche</div>'
-            cur_txt = f'{cur["title"]} ({cur["year"]})' if cur else "Aucune fiche associée"
-            kind = "Film" if r["type"] == "vod" else "Série"
-            from urllib.parse import quote
-            search = f'https://www.themoviedb.org/search?query={quote(cur["title"] if cur else r["name"])}'
-            cards.append(f"""<div class="fiche">{poster}<div class="info">
-<span class="tag">{kind}</span><div class="cur">{E(cur_txt)}</div>
-<div class="prov">Nom chez le fournisseur : {E(r["name"])}</div>
-<form method="post" action="/reglages/tmdb" style="margin-top:10px">
-<input type="hidden" name="type" value="{r["type"]}"><input type="hidden" name="id" value="{E(r["id"])}">
+KIND_LABEL = {"live": "Chaîne", "vod": "Film", "series": "Série"}
+
+
+def _state(r, forces: dict) -> tuple[str, str]:
+    """(classe, texte) de l'état d'un élément du catalogue."""
+    key = f"{r['type']}:{r['id']}"
+    if key in forces.get("masquer", []):
+        return "kid", "Masqué (ton choix)"
+    if r["status"] == "dead":
+        return "bad", "En panne"
+    if r["keep"]:
+        return "", "Gardé (ton choix)" if key in forces.get("garder", []) else "Gardé"
+    lang = r["probe_lang"] or r["lang"]
+    return "kid", "Retiré : autre langue ou VOSTFR" if lang == "other" else "Retiré : langue incertaine"
+
+
+def _search_html(q: str, disabled: str) -> str:
+    if not q:
+        return ""
+    from urllib.parse import quote
+    with db.session() as conn:
+        rows = conn.execute(
+            "SELECT s.type, s.id, s.name, s.lang, s.probe_lang, s.status, s.keep, s.raw, c.name AS cat, t.data "
+            "FROM streams s LEFT JOIN categories c ON c.type = s.type AND c.id = s.category_id "
+            "LEFT JOIN tmdb t ON t.type = s.type AND t.id = s.id "
+            "WHERE s.name LIKE ? OR json_extract(t.data, '$.title') LIKE ? "
+            "ORDER BY s.keep DESC, s.type, s.name LIMIT 40",
+            (f"%{q}%", f"%{q}%"),
+        ).fetchall()
+    if not rows:
+        return '<div class="empty">Rien trouvé dans le catalogue du fournisseur.</div>'
+    forces = settings.get("forces", {})
+    cards = []
+    for r in rows:
+        cur = json.loads(r["data"]) if r["data"] else None
+        raw = json.loads(r["raw"])
+        img = (cur or {}).get("poster") or raw.get("stream_icon") or raw.get("cover") or ""
+        poster = f'<img src="{E(img)}" alt="" loading="lazy">' if img else '<div class="noposter">—</div>'
+        cls, state = _state(r, forces)
+        key = f"{r['type']}:{r['id']}"
+        hid = f'<input type="hidden" name="type" value="{r["type"]}"><input type="hidden" name="id" value="{E(r["id"])}">'
+        acts = []
+        if key in forces.get("masquer", []) or key in forces.get("garder", []):
+            acts.append(f'<button class="btn small ghost" name="choix" value="annuler"{disabled}>Annuler mon choix</button>')
+        elif r["keep"]:
+            acts.append(f'<button class="btn small danger" name="choix" value="masquer"{disabled}>Masquer</button>')
+        elif r["status"] != "dead":
+            acts.append(f'<button class="btn small ghost" name="choix" value="garder"{disabled}>Garder quand même</button>')
+        if r["status"] == "dead":
+            acts.append(f'<button class="btn small ghost" formaction="/reglages/reactiver"{disabled}>Retester</button>')
+        fiche = ""
+        if r["type"] in ("vod", "series"):
+            cur_txt = f'Fiche : {cur["title"]} ({cur["year"]})' if cur else "Aucune fiche associée"
+            link = f'https://www.themoviedb.org/search?query={quote(cur["title"] if cur else r["name"])}'
+            fiche = f"""<div class="prov" style="margin-top:6px">{E(cur_txt)}</div>
+<form method="post" action="/reglages/tmdb" style="margin-top:8px">{hid}
 <input type="number" name="tmdb_id" placeholder="N° TMDB" inputmode="numeric"{disabled}>
-<button class="btn small"{disabled}>Corriger</button>
-<a class="btn small ghost" href="{E(search)}" target="_blank" rel="noopener">{ICONS["search"]}Chercher sur TMDB</a></form></div></div>""")
-        results = '<div class="results">' + "".join(cards) + "</div>" if cards else '<div class="empty">Aucun film ou série trouvé.</div>'
+<button class="btn small"{disabled}>Corriger la fiche</button>
+<a class="btn small ghost" href="{E(link)}" target="_blank" rel="noopener">{ICONS["search"]}TMDB</a></form>"""
+        cards.append(f"""<div class="fiche">{poster}<div class="info">
+<div class="row" style="flex-wrap:wrap;gap:6px"><span class="tag" style="flex:0 0 auto">{KIND_LABEL[r["type"]]}</span>
+<span class="badge {cls}" style="flex:0 0 auto">{E(state)}</span></div>
+<div class="cur">{E(r["name"])}</div><div class="prov">Catégorie du fournisseur : {E(r["cat"] or "—")}</div>
+<form method="post" action="/reglages/forcer" style="margin-top:8px">{hid}{"".join(acts)}</form>{fiche}</div></div>""")
+    more = '<p class="hint">Seuls les 40 premiers résultats sont affichés : précise ta recherche.</p>' if len(rows) == 40 else ""
+    return '<div class="results">' + "".join(cards) + "</div>" + more
+
+
+def _wishes_html(disabled: str) -> str:
+    items = []
+    for i, w in enumerate(extras.wishes()):
+        kind = "Série" if w["type"] == "series" else "Film"
+        label = f'{w["titre"]}{f" ({w["annee"]})" if w.get("annee") else ""}'
+        state = (f'<span class="badge">Disponible : {E(w["trouve"]["nom"])}</span>' if w.get("trouve")
+                 else '<span class="badge kid">En attente</span>')
+        items.append(f"""<div class="item"><span class="tag">{kind}</span><span class="name">{E(label)}</span>{state}
+<form method="post" action="/reglages/souhaits" style="margin:0"><input type="hidden" name="supprimer" value="{i}">
+<button class="mv del" title="Retirer"{disabled}>{ICONS["x"]}</button></form></div>""")
+    lst = '<div class="list" style="margin-top:14px">' + "".join(items) + "</div>" if items else ""
+    return f"""<div class="card"><h2>Liste de souhaits</h2>
+<p class="hint">Un film ou une série absent du catalogue ? Ajoute-le : tu reçois une alerte ntfy dès qu'il arrive.</p>
+<form method="post" action="/reglages/souhaits" class="row">
+<div style="flex:1 1 100%"><input type="text" name="titre" placeholder="Titre exact, ex. Dune : Deuxième partie" required{disabled}></div>
+<div style="flex:1;min-width:90px"><input type="text" name="annee" placeholder="Année" inputmode="numeric" maxlength="4"{disabled}></div>
+<div style="flex:1;min-width:110px"><select name="type"{disabled}><option value="vod">Film</option><option value="series">Série</option></select></div>
+<div style="flex:0 0 auto"><button class="btn"{disabled}>{ICONS["plus"]}Ajouter</button></div></form>{lst}</div>"""
+
+
+def _tab_recherche(q: str, disabled: str) -> str:
     return f"""
-<h1>Fiches films & séries</h1><p class="sub">Corrige un film ou une série associé à la mauvaise fiche.</p>
-<div class="card"><form method="get" action="/reglages#fiches" class="add" style="margin:0">
-<input type="search" name="q" value="{E(q)}" placeholder="Titre d'un film ou d'une série"><button class="btn">{ICONS["search"]}Chercher</button></form>
-<p class="hint" style="margin:12px 0 0">Ouvre « Chercher sur TMDB », trouve la bonne fiche : son numéro est dans l'adresse (ex. themoviedb.org/movie/<b>27205</b>).</p></div>
-{results}"""
+<h1>Recherche</h1><p class="sub">Retrouve une chaîne, un film ou une série, vois son état et décide toi-même.</p>
+<div class="card"><form method="get" action="/reglages#recherche" class="add" style="margin:0">
+<input type="search" name="q" value="{E(q)}" placeholder="Nom d'une chaîne, d'un film ou d'une série"><button class="btn">{ICONS["search"]}Chercher</button></form>
+<p class="hint" style="margin:12px 0 0">Tout le catalogue du fournisseur est cherché, même ce qui a été retiré.
+« Garder quand même » et « Masquer » s'appliquent tout de suite à tes applis.</p></div>
+{_search_html(q, disabled)}
+{_wishes_html(disabled)}"""
 
 
 def _tab_dead(disabled: str) -> str:
@@ -341,6 +454,7 @@ def _tab_provider(disabled: str) -> str:
 <div class="savebar" style="margin-top:16px"><button type="button" class="btn ghost" id="btest"{disabled}>{ICONS["check"]}Tester la connexion</button>
 <button class="btn"{disabled}>{ICONS["sync"]}Enregistrer et synchroniser</button></div></div></form>
 {_keys_card(disabled)}
+{_backups_card(disabled)}
 <script>
 (function(){{
   const f=document.getElementById('fform'),out=document.getElementById('ftest');
@@ -404,6 +518,26 @@ document.querySelectorAll('#kform .pw button').forEach(b=>b.onclick=()=>{{const 
 </script>"""
 
 
+def _backups_card(disabled: str) -> str:
+    rows = "".join(
+        f'<div class="item"><span class="name">{E(time.strftime("%d/%m/%Y à %H:%M", time.localtime(b["date"])))}</span>'
+        f'<span class="tag">{b["taille"] // 1024} Ko</span>'
+        f'<a class="btn small ghost" href="/reglages/sauvegarde/{E(b["nom"])}">Télécharger</a></div>'
+        for b in extras.backups()[:7]
+    ) or '<div class="empty">Aucune sauvegarde pour l\'instant.</div>'
+    return f"""<div class="card"><h2>Sauvegardes</h2>
+<p class="hint">Chaque jour, le moteur sauvegarde tes réglages, profils, souhaits, fiches TMDB et notes (14 jours gardés).
+Télécharge-en une de temps en temps pour la garder ailleurs.</p>
+<div class="list">{rows}</div>
+<div class="savebar" style="margin-top:14px"><form method="post" action="/reglages/sauvegarde" style="margin:0">
+<button class="btn ghost"{disabled}>{ICONS["check"]}Sauvegarder maintenant</button></form></div>
+<form method="post" action="/reglages/restaurer" enctype="multipart/form-data" style="margin-top:16px"
+ onsubmit="return confirm('Remplacer tes réglages actuels par cette sauvegarde ? (L\\'état actuel est sauvegardé avant.)')">
+<label class="f">Restaurer une sauvegarde (.zip)</label>
+<div class="add" style="margin:0"><input type="file" name="fichier" accept=".zip" required{disabled}>
+<button class="btn danger"{disabled}>Restaurer</button></div></form></div>"""
+
+
 def _dead_count() -> int:
     with db.session() as conn:
         return conn.execute("SELECT COUNT(*) FROM streams WHERE status = 'dead'").fetchone()[0]
@@ -419,10 +553,9 @@ async def page(msg: str = "", q: str = ""):
     tabs = [
         ("accueil", "home", "Accueil", ""),
         ("fournisseur", "server", "Comptes", "" if config.provider_ready() else '<span class="count">!</span>'),
-        ("chaines", "tv", "Chaînes", ""),
-        ("radios", "radio", "Radios", ""),
+        ("rangement", "tv", "Rangement", ""),
         ("profils", "users", "Profils", ""),
-        ("fiches", "film", "Fiches", ""),
+        ("recherche", "search", "Recherche", ""),
         ("pannes", "alert", "Pannes", f'<span class="count">{dead}</span>' if dead else ""),
     ]
     nav = "".join(f'<a href="#{k}" data-tab="{k}">{ICONS[i]}<span>{label}</span>{extra}</a>' for k, i, label, extra in tabs)
@@ -430,10 +563,9 @@ async def page(msg: str = "", q: str = ""):
     sections = {
         "accueil": _tab_home(disabled),
         "fournisseur": _tab_provider(disabled),
-        "chaines": _tab_channels(disabled),
-        "radios": _tab_radios(disabled),
+        "rangement": _tab_rangement(disabled),
         "profils": _tab_profiles(disabled),
-        "fiches": _tab_fiches(q, disabled),
+        "recherche": _tab_recherche(q, disabled),
         "pannes": _tab_dead(disabled),
     }
     body = "".join(f'<section class="tab" id="tab-{k}">{v}</section>' for k, v in sections.items())
@@ -456,6 +588,8 @@ async def action(request: Request):
         "check": (lambda: checker.run(20), "Test de 20 flux lancé."),
         "tmdb": (lambda: tmdb.run(50), "Recherche TMDB lancée (50 titres)."),
         "epg": (epg.build, "Guide TV en cours de reconstruction."),
+        "notes": (lambda: mdblist.run(200), "Récupération des notes lancée (200 titres)."),
+        "rapport": (lambda: extras.weekly_report(force=True), "Rapport envoyé sur ton téléphone (ntfy)."),
     }
     if what not in jobs:
         return _back("Action inconnue.")
@@ -468,7 +602,7 @@ async def action(request: Request):
 async def save_order(request: Request):
     _write("ordre_chaines.txt", (await request.form()).get("texte", ""))
     await asyncio.to_thread(cache.rebuild)
-    return _back("Ordre des chaînes enregistré.", "chaines")
+    return _back("Ordre des chaînes enregistré.", "rangement")
 
 
 @router.post("/reglages/radios", dependencies=[Depends(_admin), Depends(_writable)])
@@ -479,7 +613,7 @@ async def save_radios(request: Request):
         refdata.refresh()
         cache.rebuild()
     await _background(refresh)
-    return _back("Radios enregistrées : logos et flux en cours de mise à jour.", "radios")
+    return _back("Radios enregistrées : logos et flux en cours de mise à jour.", "rangement")
 
 
 @router.post("/reglages/mots", dependencies=[Depends(_admin), Depends(_writable)])
@@ -492,7 +626,7 @@ async def save_words(request: Request):
             db.recompute(conn, "live")
         cache.rebuild()
     await asyncio.to_thread(apply)
-    return _back("Mots-clés enregistrés.", "chaines")
+    return _back("Mots-clés enregistrés.", "rangement")
 
 
 @router.post("/reglages/profils", dependencies=[Depends(_admin), Depends(_writable)])
@@ -537,11 +671,11 @@ async def fix_tmdb(request: Request):
     form = await request.form()
     tid = (form.get("tmdb_id") or "").strip()
     if not tid.isdigit():
-        return _back("Numéro TMDB invalide.", "fiches")
+        return _back("Numéro TMDB invalide.", "recherche")
     if not tmdb.enabled():
-        return _back("Clé TMDB absente dans le .env.", "fiches")
+        return _back("Clé TMDB absente dans le .env.", "recherche")
     data = await asyncio.to_thread(tmdb.fix, form.get("type"), form.get("id"), int(tid))
-    return _back(f"Fiche corrigée : {data['title']} ({data['year']})." if data else "Numéro TMDB introuvable.", "fiches")
+    return _back(f"Fiche corrigée : {data['title']} ({data['year']})." if data else "Numéro TMDB introuvable.", "recherche")
 
 
 # ---------------------------------------------------------------- connexion
@@ -706,3 +840,91 @@ async def save_keys(request: Request):
         await _background(tmdb.run)  # nouvelle clé TMDB : on complète les fiches tout de suite
         return _back("Clés enregistrées. Les fiches TMDB sont en cours de complétion.", "fournisseur")
     return _back("Clés enregistrées.", "fournisseur")
+
+
+# ---------------------------------------------------------------- rubriques, choix manuels, souhaits
+
+@router.post("/reglages/rubriques", dependencies=[Depends(_admin), Depends(_writable)])
+async def save_blocks(request: Request):
+    form = await request.form()
+    pref = {}
+    for kind in ("vod", "series"):
+        order = form.getlist(f"{kind}_ordre")
+        visible = set(form.getlist(f"{kind}_visible"))
+        pref[kind] = {"ordre": order, "masques": [k for k in order if k not in visible]}
+    settings.put("rubriques", pref)
+    await asyncio.to_thread(cache.rebuild)
+    return _back("Rubriques enregistrées.", "rangement")
+
+
+@router.post("/reglages/forcer", dependencies=[Depends(_admin), Depends(_writable)])
+async def force_item(request: Request):
+    form = await request.form()
+    kind, sid, choice = str(form.get("type")), str(form.get("id")), str(form.get("choix"))
+    if kind not in ("live", "vod", "series"):
+        return _back("Élément inconnu.", "recherche")
+    key = f"{kind}:{sid}"
+    forces = settings.get("forces", {})
+    forces = {"garder": [k for k in forces.get("garder", []) if k != key],
+              "masquer": [k for k in forces.get("masquer", []) if k != key]}
+    if choice in ("garder", "masquer"):
+        forces[choice].append(key)
+    settings.put("forces", forces)
+
+    def apply():
+        with db.session() as conn:
+            db.recompute(conn, kind)
+        cache.rebuild()
+    await asyncio.to_thread(apply)
+    msg = {"garder": "Gardé dans tes applis.", "masquer": "Masqué de tes applis."}.get(choice, "Choix annulé.")
+    return _back(msg, "recherche")
+
+
+@router.post("/reglages/souhaits", dependencies=[Depends(_admin), Depends(_writable)])
+async def wishes(request: Request):
+    form = await request.form()
+    if form.get("supprimer") is not None:
+        extras.remove_wish(int(form.get("supprimer")))
+        return _back("Souhait retiré.", "recherche")
+    title = str(form.get("titre", "")).strip()
+    if not title:
+        return _back("Indique un titre.", "recherche")
+    extras.add_wish(title, str(form.get("annee", "")), str(form.get("type", "vod")))
+    found = await asyncio.to_thread(extras.check_wishes)
+    return _back("Bonne nouvelle : il est déjà dans le catalogue !" if found else
+                 "Souhait ajouté : tu seras prévenu dès qu'il arrive.", "recherche")
+
+
+# ---------------------------------------------------------------- sauvegardes
+
+@router.post("/reglages/sauvegarde", dependencies=[Depends(_admin), Depends(_writable)])
+async def backup_now():
+    name = await asyncio.to_thread(extras.make_backup)
+    return _back(f"Sauvegarde créée : {name}", "fournisseur")
+
+
+@router.get("/reglages/sauvegarde/{name}", dependencies=[Depends(_admin)])
+async def backup_download(name: str):
+    from fastapi.responses import FileResponse
+    if name not in {b["nom"] for b in extras.backups()}:
+        raise HTTPException(404, "Sauvegarde introuvable")
+    return FileResponse(os.path.join(extras.backup_dir(), name), media_type="application/zip", filename=name)
+
+
+@router.post("/reglages/restaurer", dependencies=[Depends(_admin), Depends(_writable)])
+async def backup_restore(request: Request):
+    form = await request.form()
+    up = form.get("fichier")
+    if not up or not hasattr(up, "read"):
+        return _back("Choisis un fichier de sauvegarde.", "fournisseur")
+    data = await up.read()
+    try:
+        version = await asyncio.to_thread(extras.restore, data)
+    except ValueError as e:
+        return _back(str(e), "fournisseur")
+
+    def after():
+        refdata.refresh()
+        cache.rebuild()
+    await _background(after)
+    return _back(f"Sauvegarde restaurée (faite avec la version {version}).", "fournisseur")

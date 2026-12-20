@@ -82,6 +82,12 @@ input:focus,select:focus{outline:none;border-color:var(--accent)}
 label.f{display:block;font-size:12.5px;color:var(--muted);margin:0 0 5px}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .row>*{flex:1}
+.row>.badge,.row>.btn,.row>.tag{flex:0 0 auto}
+button.mv{background:none;border:0;color:var(--muted);cursor:pointer;padding:4px;border-radius:6px;display:flex}
+button.mv:hover{background:var(--line);color:var(--text)}button.mv.del:hover{color:var(--bad)}
+input[type=file]{flex:1;color:var(--muted);font-size:13.5px}
+input[type=file]::file-selector-button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px;margin-right:10px;cursor:pointer}
+.item .badge{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:55%}
 
 /* --- liste triable --- */
 .sortable{list-style:none;margin:0 0 14px;padding:0}
@@ -145,6 +151,15 @@ label.f{display:block;font-size:12.5px;color:var(--muted);margin:0 0 5px}
 .banner{background:rgba(245,181,69,.12);border:1px solid rgba(245,181,69,.35);color:#ffd58a;
   border-radius:12px;padding:12px 14px;margin-bottom:16px}
 .savebar{display:flex;justify-content:flex-end;gap:10px}
+.banner.ok{background:rgba(60,207,142,.1);border-color:rgba(60,207,142,.35);color:#9be8c4}
+.badge.bad{background:rgba(255,107,107,.15);color:var(--bad)}
+.sortable.simple li{gap:8px}.sortable.simple .name{flex:1}
+.switch{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:13px;white-space:nowrap}
+.switch input{width:18px;height:18px;accent-color:var(--accent)}
+details summary{cursor:pointer;list-style:none}details summary::-webkit-details-marker{display:none}
+details summary h2::after{content:" ▾";color:var(--muted)}details[open] summary h2::after{content:" ▴"}
+.clog{margin-bottom:12px}.clog b{font-size:13px;color:var(--muted)}.clog ul{margin:4px 0 0;padding-left:18px}.clog li{margin:2px 0}
+.dot.warn+div .t{color:#ffd58a}.dot.bad+div .t{color:#ffb3b3}
 svg{width:20px;height:20px;flex-shrink:0}
 .mobile-only{display:none!important}
 
@@ -208,6 +223,12 @@ document.querySelectorAll('[data-sortable]').forEach(box=>{
   input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();add()}});
   sync();
 });
+
+// --- listes simples (rubriques) : flèches haut / bas ---
+document.querySelectorAll('ul.simple').forEach(ul=>ul.querySelectorAll('li').forEach(li=>{
+  li.querySelector('.up').onclick=()=>{if(li.previousElementSibling)ul.insertBefore(li,li.previousElementSibling)};
+  li.querySelector('.down').onclick=()=>{if(li.nextElementSibling)ul.insertBefore(li.nextElementSibling,li)};
+}));
 
 // --- puces (mots-clés) ---
 document.querySelectorAll('[data-chips]').forEach(box=>{
@@ -274,6 +295,7 @@ ICONS = {
     "plus": _svg('<path d="M12 5v14M5 12h14"/>'),
     "search": _svg('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>'),
     "server": _svg('<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>'),
+    "bell": _svg('<path d="M6 8a6 6 0 0112 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 003.4 0"/>'),
     "logout": _svg('<path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/>'),
     "logo": _svg('<rect x="2" y="7" width="20" height="13" rx="2"/><path d="M10 11l5 2.5-5 2.5z" fill="currentColor"/>'),
 }

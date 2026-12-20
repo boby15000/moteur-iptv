@@ -21,7 +21,8 @@ from fastapi.responses import (
 )
 
 from . import (
-    admin, alerts, cache, checker, config, db, epg, mirror, provider, refdata, settings, sync, tmdb,
+    admin, alerts, cache, checker, config, db, epg, extras, health, mdblist, mirror, provider, refdata,
+    settings, sync, tmdb,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -52,7 +53,8 @@ async def _safe_sync():
         alerts.send("fournisseur", "Fournisseur IPTV injoignable",
                     f"La synchro de la nuit a échoué : {e}", 6)
         return
-    for name, fn in (("Guide TV", epg.build), ("TMDB", tmdb.run)):
+    for name, fn in (("Guide TV", epg.build), ("TMDB", tmdb.run), ("MDBList", mdblist.run),
+                     ("Souhaits", extras.check_wishes)):
         try:
             stats = await asyncio.to_thread(fn)
             log.info("%s terminé : %s", name, stats)
@@ -61,8 +63,14 @@ async def _safe_sync():
 
 
 async def _check_scheduler():
-    """Toutes les 10 min : lance les tests si on est dans la plage horaire."""
+    """Toutes les 10 min : état du fournisseur, sauvegarde du jour, rapport du lundi, tests de nuit."""
     while True:
+        for name, fn in (("État du fournisseur", health.poll), ("Sauvegarde", extras.daily_backup),
+                         ("Rapport", extras.weekly_report)):
+            try:
+                await asyncio.to_thread(fn)
+            except Exception:
+                log.exception("Échec : %s", name)
         await asyncio.sleep(600)
         if checker.in_window():
             try:
@@ -84,6 +92,7 @@ async def _mirror_loop():
 async def lifespan(app: FastAPI):
     db.init()
     tmdb.init()
+    mdblist.init()
     settings.load()
     refdata.load()
     await asyncio.to_thread(cache.rebuild)
@@ -196,7 +205,12 @@ async def player_api(request: Request):
 
     if action in PASSTHROUGH:
         extra = {k: v for k, v in p.items() if k not in ("username", "password", "action")}
-        resp = await provider.aget(action, **extra)
+        try:
+            resp = await provider.aget(action, **extra)
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code in health.BLOCK_CODES:
+                health.record("fiches", e.response.status_code)
+            return JSONResponse({"error": f"Fournisseur : HTTP {e.response.status_code}"}, status_code=502)
         if action == "get_vod_info" and p.get("vod_id"):
             return tmdb.enrich_vod_info(p["vod_id"], resp)
         if action == "get_series_info" and p.get("series_id"):
@@ -268,10 +282,15 @@ async def _responds(client: httpx.AsyncClient, url: str, kind: str) -> bool:
     headers = {"Range": "bytes=0-1023"} if kind == "movie" else {}
     try:
         async with client.stream("GET", url, headers=headers) as r:
+            if r.status_code in health.BLOCK_CODES:
+                health.record("zapping", r.status_code)
+                raise PermissionError
             if r.status_code >= 400:
                 return False
             async for chunk in r.aiter_bytes():
                 return bool(chunk)
+    except PermissionError:
+        raise
     except Exception:
         return False
     return False
@@ -287,12 +306,15 @@ async def _target(kind: str, stream_file: str) -> str:
     def url(v):  # en direct on garde l'extension demandée par l'appli (ts / m3u8)
         return provider.stream_url(kind, f"{v[0]}.{ext or v[1]}" if kind == "live" else f"{v[0]}.{v[1]}")
 
-    if config.ZAP_CHECK:
+    if health.zap_check_allowed():
         timeout = httpx.Timeout(3.0, connect=2.0)
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
             for v in versions:
-                if await _responds(client, url(v), kind):
-                    return url(v)
+                try:
+                    if await _responds(client, url(v), kind):
+                        return url(v)
+                except PermissionError:  # refus du fournisseur : inutile d'insister sur les autres versions
+                    break
     return url(versions[0])
 
 
@@ -356,6 +378,7 @@ async def status(username: str = "", password: str = ""):
         "derniere_synchro": dt.datetime.fromtimestamp(int(last)).isoformat() if last else None,
         "stats": json.loads(db.get_meta("last_stats", "{}") or "{}"),
         "tests": checker.stats(),
+        "fournisseur": dict(zip(("niveau", "titre", "detail"), health.status())),
         "tmdb": tmdb.stats() if tmdb.enabled() else "clé absente",
         "radios": len(refdata.radios()),
         "guide_tv": epg.available(),

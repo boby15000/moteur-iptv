@@ -8,7 +8,7 @@ affiché à la liste des versions à essayer dans l'ordre : {id: [(id, extension
 """
 import json
 
-from . import db, refdata, rules, tmdb
+from . import db, mdblist, refdata, rules, settings, tmdb
 
 REPLAY_BASE = 2000      # « Replay · chaîne »
 NEW_ID = "3001"         # Nouveautés
@@ -149,7 +149,33 @@ def _dedup(items: list[tuple[int, str, dict]]) -> tuple[list, dict]:
     return out, variants
 
 
-# ---------------------------------------------------------------- catégories intelligentes
+# ---------------------------------------------------------------- notes MDBList
+
+def _apply_notes(raw: dict, n: dict) -> None:
+    """Notes IMDb / Rotten Tomatoes / Letterboxd (MDBList) ; la note affichée devient celle d'IMDb."""
+    if n.get("imdb"):
+        raw["rating"] = str(n["imdb"])
+        raw["rating_5based"] = round(n["imdb"] / 2, 1)
+        raw["imdb"] = n["imdb"]
+        raw["imdb_votes"] = n.get("imdb_votes") or 0
+    for k in ("rt", "letterboxd", "metacritic"):
+        if n.get(k) is not None:
+            raw[k] = n[k]
+
+
+# ---------------------------------------------------------------- rubriques (blocs ordonnables)
+
+# Blocs de rubriques, dans l'ordre par défaut (modifiable dans l'onglet Rangement)
+BLOCKS = {
+    "vod": [("new", "Nouveautés"), ("trend", "Tendances"), ("top", "Les mieux notés"),
+            ("provider", "Catégories du fournisseur"), ("sagas", "Sagas"), ("genres", "Genres"), ("replay", "Replays")],
+    "series": [("new", "Nouveautés"), ("trend", "Tendances"), ("top", "Les mieux notées"),
+               ("provider", "Catégories du fournisseur"), ("genres", "Genres")],
+}
+TOP_ID = "3003"
+TOP_COUNT = 100
+TOP_MIN_VOTES = 5000
+
 
 def _copy(item: dict, cid: str) -> dict:
     c = dict(item)
@@ -157,44 +183,74 @@ def _copy(item: dict, cid: str) -> dict:
     return c
 
 
-def _smart(items: list[dict], kind: str, date_field: str, with_sagas: bool) -> tuple[list, list, list]:
-    """Retourne (catégories du haut, catégories du bas, copies d'éléments)."""
-    top, bottom, extra = [], [], []
+def _cat(cid: str, name: str) -> dict:
+    return {"category_id": cid, "category_name": name, "parent_id": 0}
+
+
+def _smart(items: list[dict], kind: str, date_field: str) -> dict[str, tuple[list, list]]:
+    """Blocs automatiques : {clé: (catégories, copies d'éléments)}."""
+    blocks: dict[str, tuple[list, list]] = {}
 
     recent = sorted(items, key=lambda x: _ts(x.get(date_field)), reverse=True)[:NEW_COUNT]
     if recent and _ts(recent[0].get(date_field)):
-        top.append({"category_id": NEW_ID, "category_name": "Nouveautés", "parent_id": 0})
-        extra += [_copy(x, NEW_ID) for x in recent]
+        blocks["new"] = ([_cat(NEW_ID, "Nouveautés")], [_copy(x, NEW_ID) for x in recent])
 
     trending = tmdb.trending(kind)
     if trending:
         rank = {tid: i for i, tid in enumerate(trending)}
         hot = sorted((x for x in items if x.get("tmdb") in rank), key=lambda x: rank[x["tmdb"]])
         if hot:
-            top.append({"category_id": TREND_ID, "category_name": "Tendances", "parent_id": 0})
-            extra += [_copy(x, TREND_ID) for x in hot]
+            blocks["trend"] = ([_cat(TREND_ID, "Tendances")], [_copy(x, TREND_ID) for x in hot])
 
-    if with_sagas:
+    best = sorted((x for x in items if x.get("imdb") and (x.get("imdb_votes") or 0) >= TOP_MIN_VOTES),
+                  key=lambda x: x["imdb"], reverse=True)[:TOP_COUNT]
+    if best:
+        label = "Les mieux notés" if kind == "vod" else "Les mieux notées"
+        blocks["top"] = ([_cat(TOP_ID, label)], [_copy(x, TOP_ID) for x in best])
+
+    if kind == "vod":
         sagas: dict[str, list] = {}
         for x in items:
             if x.get("collection"):
                 sagas.setdefault(x["collection"], []).append(x)
+        cats, extra = [], []
         for i, name in enumerate(sorted(n for n, v in sagas.items() if len(v) >= MIN_SAGA)):
             cid = str(SAGA_BASE + i)
-            bottom.append({"category_id": cid, "category_name": f"Saga · {name}", "parent_id": 0})
-            films = sorted(sagas[name], key=lambda x: x.get("releaseDate") or "")
-            extra += [_copy(x, cid) for x in films]
+            cats.append(_cat(cid, f"Saga · {name}"))
+            extra += [_copy(x, cid) for x in sorted(sagas[name], key=lambda x: x.get("releaseDate") or "")]
+        if cats:
+            blocks["sagas"] = (cats, extra)
 
     genres: dict[str, list] = {}
     for x in items:
         for g in filter(None, (s.strip() for s in str(x.get("genre") or "").split(","))):
             genres.setdefault(g, []).append(x)
+    cats, extra = [], []
     for i, name in enumerate(sorted(n for n, v in genres.items() if len(v) >= MIN_GENRE)):
         cid = str(GENRE_BASE + i)
-        bottom.append({"category_id": cid, "category_name": f"Genre · {name}", "parent_id": 0})
+        cats.append(_cat(cid, f"Genre · {name}"))
         extra += [_copy(x, cid) for x in sorted(genres[name], key=_sort_key)]
+    if cats:
+        blocks["genres"] = (cats, extra)
+    return blocks
 
-    return top, bottom, extra
+
+def _assemble(kind: str, blocks: dict[str, tuple[list, list]]) -> tuple[list, list]:
+    """Assemble les blocs selon l'ordre choisi ; les blocs masqués disparaissent (catégories et éléments)."""
+    pref = settings.get("rubriques", {}).get(kind, {})
+    default = [k for k, _ in BLOCKS[kind]]
+    order = [k for k in pref.get("ordre", []) if k in default] + [k for k in default if k not in pref.get("ordre", [])]
+    hidden = set(pref.get("masques", []))
+    cats, items = [], []
+    for k in order:
+        if k in blocks and k not in hidden:
+            cats += blocks[k][0]
+            items += blocks[k][1]
+    return cats, items
+
+
+def block_names(kind: str) -> list[tuple[str, str]]:
+    return BLOCKS[kind]
 
 
 # ---------------------------------------------------------------- films + replays
@@ -212,7 +268,15 @@ def _channel_of(cat_name: str, title: str) -> str:
     return rules.display_name(rest) or "Divers"
 
 
-def _vod(conn, fiches: dict) -> tuple[list, list, dict]:
+def _provider_block(base: list[dict], cat_names: dict) -> tuple[list, list]:
+    cats = [
+        _cat(cid, name) for cid, name in sorted(cat_names.items(), key=lambda c: c[1])
+        if any(str(f.get("category_id")) == str(cid) for f in base)
+    ]
+    return cats, base
+
+
+def _vod(conn, fiches: dict, notes: dict) -> tuple[list, list, dict]:
     films, replays, cat_names = [], {}, {}
 
     for r in _rows(conn, "vod"):
@@ -227,6 +291,9 @@ def _vod(conn, fiches: dict) -> tuple[list, list, dict]:
         t = fiches.get(("vod", r["id"]))
         if t:
             _apply_tmdb(raw, t, r["name"])
+            n = notes.get(("vod", str(t["tmdb_id"])))
+            if n:
+                _apply_notes(raw, n)
         else:
             raw["name"] = rules.display_name(r["name"])
         cat_names[r["category_id"]] = cat_name
@@ -234,36 +301,36 @@ def _vod(conn, fiches: dict) -> tuple[list, list, dict]:
 
     films, variants = _dedup(films)
     films.sort(key=_sort_key)
-    cats = [
-        {"category_id": cid, "category_name": name, "parent_id": 0}
-        for cid, name in sorted(cat_names.items(), key=lambda c: c[1])
-        if any(str(f.get("category_id")) == str(cid) for f in films)
-    ]
-    top, bottom, extra = _smart(films, "vod", "added", with_sagas=True)
-    items = films + extra
-    cats = top + cats + bottom
+    blocks = _smart(films, "vod", "added")
+    blocks["provider"] = _provider_block(films, cat_names)
 
     # Replays : une catégorie par chaîne, du plus récent au plus ancien
+    cats, items = [], []
     for i, channel in enumerate(sorted(replays), 1):
         cid = str(REPLAY_BASE + i)
-        cats.append({"category_id": cid, "category_name": f"Replay · {channel}", "parent_id": 0})
-        entries = sorted(replays[channel], key=lambda e: (e[0], e[1].get("name", "")), reverse=True)
-        for _, raw in entries:
+        cats.append(_cat(cid, f"Replay · {channel}"))
+        for _, raw in sorted(replays[channel], key=lambda e: (e[0], e[1].get("name", "")), reverse=True):
             raw["category_id"] = cid
             items.append(raw)
+    if cats:
+        blocks["replay"] = (cats, items)
 
+    cats, items = _assemble("vod", blocks)
     return cats, items, variants
 
 
 # ---------------------------------------------------------------- séries
 
-def _series(conn, fiches: dict) -> tuple[list, list, dict]:
+def _series(conn, fiches: dict, notes: dict) -> tuple[list, list, dict]:
     series, cat_names = [], {}
     for r in _rows(conn, "series"):
         raw = json.loads(r["raw"])
         t = fiches.get(("series", r["id"]))
         if t:
             _apply_tmdb(raw, t, r["name"])
+            n = notes.get(("series", str(t["tmdb_id"])))
+            if n:
+                _apply_notes(raw, n)
         else:
             raw["name"] = rules.display_name(r["name"])
         cat_names[r["category_id"]] = r["cat_name"] or ""
@@ -271,20 +338,18 @@ def _series(conn, fiches: dict) -> tuple[list, list, dict]:
 
     series, _ = _dedup(series)
     series.sort(key=_sort_key)
-    cats = [
-        {"category_id": cid, "category_name": name, "parent_id": 0}
-        for cid, name in sorted(cat_names.items(), key=lambda c: c[1])
-        if any(str(s.get("category_id")) == str(cid) for s in series)
-    ]
-    top, bottom, extra = _smart(series, "series", "last_modified", with_sagas=False)
-    return top + cats + bottom, series + extra, {}
+    blocks = _smart(series, "series", "last_modified")
+    blocks["provider"] = _provider_block(series, cat_names)
+    cats, items = _assemble("series", blocks)
+    return cats, items, {}
 
 
 def build() -> dict[str, tuple[list, list, dict]]:
     fiches = tmdb.load_all()
+    notes = mdblist.load_all()
     with db.session() as conn:
         return {
             "live": _live(conn),
-            "vod": _vod(conn, fiches),
-            "series": _series(conn, fiches),
+            "vod": _vod(conn, fiches, notes),
+            "series": _series(conn, fiches, notes),
         }

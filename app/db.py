@@ -73,15 +73,24 @@ def recompute(conn: sqlite3.Connection, kind: str) -> None:
     # Chaînes thématiques (Marvel, Star Wars...) gardées quelle que soit la langue
     words = config.KEEP_KEYWORDS if kind == "live" else []
     forced = " OR ".join(["LOWER(name) LIKE ?"] * len(words)) or "0"
+    # Choix manuels (onglet Recherche) : « masquer » et « garder quand même »
+    from . import settings
+    choix = settings.get("forces", {})
+    hide = [k.split(":", 1)[1] for k in choix.get("masquer", []) if k.startswith(kind + ":")]
+    keep = [k.split(":", 1)[1] for k in choix.get("garder", []) if k.startswith(kind + ":")]
+    in_hide = f"id IN ({','.join('?' * len(hide))})" if hide else "0"
+    in_keep = f"id IN ({','.join('?' * len(keep))})" if keep else "0"
     conn.execute(
         "UPDATE streams SET keep = CASE "
+        f"  WHEN {in_hide} THEN 0 "
         "  WHEN status = 'dead' THEN 0 "
+        f"  WHEN {in_keep} THEN 1 "
         f"  WHEN ({forced}) THEN 1 "
         "  WHEN COALESCE(probe_lang, lang) = 'fr' THEN 1 "
         "  WHEN COALESCE(probe_lang, lang) = 'unsure' AND ? THEN 1 "
         "  ELSE 0 END "
         "WHERE type = ?",
-        (*[f"%{w}%" for w in words], 1 if config.KEEP_UNSURE else 0, kind),
+        (*hide, *keep, *[f"%{w}%" for w in words], 1 if config.KEEP_UNSURE else 0, kind),
     )
     # Une catégorie n'est gardée que si elle contient au moins un élément gardé
     conn.execute(

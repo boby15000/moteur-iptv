@@ -8,13 +8,14 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import alerts, cache, config, db, provider
+from . import alerts, cache, config, db, health, provider
 
 log = logging.getLogger("moteur.check")
 
@@ -56,10 +57,19 @@ def _url(kind: str, sid: str, raw: dict) -> str | None:
     return None
 
 
+class Blocked(Exception):
+    """Le fournisseur refuse (limite de connexions, blocage) : on s'arrête, le flux n'est pas en cause."""
+
+
+HTTP_CODE = re.compile(r"HTTP error\s*(\d{3})")
+# 401/403 sur un seul flux : souvent un flux mort, pas un blocage du compte
+TEST_BLOCK = health.BLOCK_CODES - {401, 403}
+
+
 def _probe(url: str) -> list[str] | None:
     """Retourne les langues des pistes audio, ou None si le flux ne répond pas."""
     cmd = [
-        "ffprobe", "-v", "error",
+        "ffprobe", "-v", "warning",  # « warning » : le code HTTP exact (507, 458…) apparaît
         "-rw_timeout", "10000000",
         "-analyzeduration", "5000000", "-probesize", "5000000",
         "-show_entries", "stream=codec_type:stream_tags=language",
@@ -70,6 +80,10 @@ def _probe(url: str) -> list[str] | None:
     except subprocess.TimeoutExpired:
         return None
     if out.returncode != 0:
+        m = HTTP_CODE.search(out.stderr or "")
+        if m and int(m.group(1)) in TEST_BLOCK:
+            health.record("tests", int(m.group(1)))
+            raise Blocked(m.group(1))
         return None
     try:
         streams = json.loads(out.stdout).get("streams", [])
@@ -137,7 +151,10 @@ def _check(row) -> dict:
     except Exception:
         url = None
 
-    langs = _probe(url) if url else None
+    try:
+        langs = _probe(url) if url else None
+    except Blocked:
+        return {"type": kind, "id": sid, "blocked": True}
     if langs is None:
         fails = row["fail_count"] + 1
         result = {
@@ -197,6 +214,8 @@ def run(limit: int | None = None) -> dict:
     """Teste les flux tant qu'on est dans la plage horaire (ou jusqu'à `limit` si donné)."""
     if not config.provider_ready():
         return {"status": "fournisseur non configuré"}
+    if health.tests_paused():
+        return {"status": "pause : le fournisseur a refusé une connexion récemment"}
     if not _run_lock.acquire(blocking=False):
         return {"status": "déjà en cours"}
     done = dead = 0
@@ -210,7 +229,13 @@ def run(limit: int | None = None) -> dict:
                 if not rows:
                     break
                 results = list(pool.map(_check, rows))
-                _save(results)
+                blocked = any(r.get("blocked") for r in results)
+                results = [r for r in results if not r.get("blocked")]
+                if results:
+                    _save(results)
+                if blocked:
+                    log.warning("Refus du fournisseur : tests en pause")
+                    break
                 cache.rebuild()
                 done += len(results)
                 dead += sum(1 for r in results if r["status"] == "dead")

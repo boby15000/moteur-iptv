@@ -53,7 +53,15 @@ entre les deux ; si le NAS tombe, le VPS répond seul.
 - Films/séries : fiches TMDB, Nouveautés, Tendances, Sagas, Genres, Replays par chaîne
 - Guide TV allégé (chaînes gardées, EPG_DAYS jours)
 - Profils enfants filtrés par âge
-- Alertes ntfy : fournisseur en panne, abonnement qui expire, flux morts, NAS injoignable
+- Alertes ntfy : fournisseur en panne ou bloqué, abonnement qui expire, flux morts, NAS injoignable
+- Détection des blocages du fournisseur (total / partiel : limite de connexions, codes 507, 458…)
+- Notes IMDb / Rotten Tomatoes (MDBList) et rubrique « Les mieux notés »
+- Rubriques des films/séries ordonnables et masquables (onglet Rangement)
+- Recherche dans tout le catalogue : état, « Garder quand même », « Masquer », correction de fiche
+- Liste de souhaits : alerte dès qu'un titre arrive
+- Rapport hebdomadaire le lundi (ntfy)
+- Sauvegarde quotidienne des réglages, fiches et notes (14 jours), téléchargement et restauration
+- Numéro de version et historique des modifications dans l'interface
 
 ## Admin (JSON)
 
