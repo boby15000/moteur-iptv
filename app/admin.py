@@ -4,27 +4,54 @@ import html
 import json
 import logging
 import os
+import hashlib
+import hmac
 import secrets
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from . import cache, checker, config, db, epg, refdata, settings, sync, tmdb
+from .ui import CSS, ICONS, JS
 
 log = logging.getLogger("moteur.reglages")
 router = APIRouter()
-security = HTTPBasic()
 
-AGES = [("", "Adulte (tout)"), ("16", "16 ans"), ("12", "12 ans"), ("10", "10 ans")]
+COOKIE = "moteur_session"
+SESSION_DAYS = 30
+
+AGES = [("", "Adulte — tout le catalogue"), ("16", "Moins de 16 ans"), ("12", "Moins de 12 ans"), ("10", "Moins de 10 ans")]
 
 
-def _admin(cred: HTTPBasicCredentials = Depends(security)) -> None:
-    ok = secrets.compare_digest(cred.username, config.MOTEUR_USER) and \
-        secrets.compare_digest(cred.password, config.MOTEUR_PASS)
-    if not ok:
-        raise HTTPException(401, "Accès refusé", headers={"WWW-Authenticate": "Basic"})
+# ---------------------------------------------------------------- session (cookie signé)
+
+def _secret() -> bytes:
+    path = os.path.join(os.path.dirname(config.DB_PATH), ".secret")
+    if not os.path.exists(path):
+        with open(path, "w") as f:
+            f.write(secrets.token_hex(32))
+    with open(path) as f:
+        # le mot de passe entre dans la clé : le changer déconnecte tout le monde
+        return (f.read().strip() + config.MOTEUR_PASS).encode()
+
+
+def _sign(expires: int) -> str:
+    msg = f"{config.MOTEUR_USER}|{expires}".encode()
+    return f"{expires}.{hmac.new(_secret(), msg, hashlib.sha256).hexdigest()}"
+
+
+def _valid(token: str | None) -> bool:
+    try:
+        expires, _ = (token or "").split(".", 1)
+        return int(expires) > time.time() and hmac.compare_digest(token, _sign(int(expires)))
+    except ValueError:
+        return False
+
+
+def _admin(request: Request) -> None:
+    if not _valid(request.cookies.get(COOKIE)):
+        raise HTTPException(303, headers={"Location": "/connexion"})
 
 
 def _writable() -> None:
@@ -32,9 +59,9 @@ def _writable() -> None:
         raise HTTPException(403, "Miroir en lecture seule : modifie les réglages sur le NAS.")
 
 
-def _back(msg: str) -> RedirectResponse:
+def _back(msg: str, tab: str = "accueil") -> RedirectResponse:
     from urllib.parse import quote
-    return RedirectResponse(f"/reglages?msg={quote(msg)}#haut", status_code=303)
+    return RedirectResponse(f"/reglages?msg={quote(msg)}#{tab}", status_code=303)
 
 
 def _data_file(name: str) -> str:
@@ -65,157 +92,255 @@ async def _background(fn, *args):
 
 # ---------------------------------------------------------------- page
 
-CSS = """
-body{font-family:system-ui,sans-serif;margin:0;background:#f4f5f7;color:#1d1f23}
-main{max-width:760px;margin:auto;padding:12px}
-h1{font-size:1.3rem}h2{font-size:1.05rem;margin:0 0 8px}
-section{background:#fff;border-radius:10px;padding:14px;margin:12px 0;box-shadow:0 1px 3px #0001}
-textarea{width:100%;min-height:180px;font:14px monospace;box-sizing:border-box}
-input,select,button{font-size:15px;padding:6px;margin:2px 0}
-button{background:#2457d6;color:#fff;border:0;border-radius:6px;padding:8px 12px}
-button.alt{background:#666}
-.msg{background:#e6f4ea;padding:10px;border-radius:8px}
-.warn{background:#fdecea;padding:10px;border-radius:8px}
-table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:4px;border-bottom:1px solid #eee;text-align:left}
-.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-small{color:#666}
-"""
+E = html.escape
 
 
-def _status_html() -> str:
+def _lines(name: str) -> list[str]:
+    return [l.strip() for l in _read(name).splitlines() if l.strip() and not l.startswith("#")]
+
+
+def _fmt_date(ts) -> str:
+    return time.strftime("%d/%m/%Y à %H:%M", time.localtime(int(ts))) if str(ts or "").isdigit() else "jamais"
+
+
+def _health() -> tuple[str, str, str]:
+    """(classe, titre, détail) du bandeau d'état."""
     last = db.get_meta("last_sync")
-    stats = json.loads(db.get_meta("last_stats", "{}") or "{}")
     info = json.loads(db.get_meta("user_info", "{}") or "{}")
     exp = info.get("exp_date")
+    days = (int(exp) - time.time()) / 86400 if str(exp or "").isdigit() else None
+    if not last:
+        return "warn", "Première synchronisation en cours", "Le catalogue sera prêt dans quelques minutes."
+    if time.time() - int(last) > 36 * 3600:
+        return "bad", "Synchronisation en retard", f"Dernière réussite le {_fmt_date(last)}. Le fournisseur est peut-être injoignable."
+    if days is not None and days < 7:
+        return "warn", "Abonnement bientôt expiré", f"Il expire dans {max(0, int(days))} jour(s)."
+    exp_txt = f" · abonnement jusqu'au {time.strftime('%d/%m/%Y', time.localtime(int(exp)))}" if days is not None else ""
+    return "", "Tout fonctionne", f"Dernière synchro le {_fmt_date(last)}{exp_txt}"
+
+
+def _stat(icon: str, label: str, value, sub: str = "") -> str:
+    return (f'<div class="stat"><div class="k">{ICONS[icon]}{label}</div>'
+            f'<div class="v">{E(str(value))}</div><div class="s">{E(sub)}</div></div>')
+
+
+def _tab_home(disabled: str) -> str:
+    cls, title, detail = _health()
+    stats = json.loads(db.get_meta("last_stats", "{}") or "{}")
     t = checker.stats()
-    rows = [
-        ("Dernière synchro", time.strftime("%d/%m/%Y %H:%M", time.localtime(int(last))) if last else "jamais"),
-        ("Abonnement jusqu'au", time.strftime("%d/%m/%Y", time.localtime(int(exp))) if str(exp or "").isdigit() else "?"),
-        ("Chaînes gardées", stats.get("live", {}).get("gardés", "?")),
-        ("Films gardés", stats.get("vod", {}).get("gardés", "?")),
-        ("Séries gardées", stats.get("series", {}).get("gardés", "?")),
-        ("Flux testés / restants", f"{t['testes']} / {t['restants']}"),
-        ("Flux morts", t["morts"]),
-        ("Fiches TMDB", tmdb.stats().get("trouves", 0) if tmdb.enabled() else "clé absente"),
-        ("Radios", len(refdata.radios())),
-        ("Guide TV allégé", "oui" if epg.available() else "pas encore"),
+    total = t["testes"] + t["restants"]
+    pct = int(100 * t["testes"] / total) if total else 0
+    tm = tmdb.stats() if tmdb.enabled() else None
+    g = lambda k: stats.get(k, {}).get("gardés", "—")
+    tot = lambda k: stats.get(k, {}).get("total")
+
+    def sub(k):
+        return f"sur {tot(k)} chez le fournisseur" if tot(k) else ""
+
+    actions = [
+        ("sync", "sync", "Synchroniser", "Récupère le catalogue du fournisseur maintenant."),
+        ("check", "check", "Tester 20 flux", "Vérifie tout de suite 20 chaînes ou films."),
+        ("tmdb", "star", "Compléter les fiches", "Cherche 50 films/séries sur TMDB."),
+        ("epg", "guide", "Refaire le guide TV", "Reconstruit le programme TV allégé."),
     ]
-    return "<table>" + "".join(f"<tr><td>{k}</td><td><b>{html.escape(str(v))}</b></td></tr>" for k, v in rows) + "</table>"
+    buttons = "".join(
+        f'<button class="action" name="action" value="{v}"{disabled}><div class="ic">{ICONS[i]}</div>'
+        f'<div><b>{E(t1)}</b><span>{E(t2)}</span></div></button>'
+        for v, i, t1, t2 in actions
+    )
+    return f"""
+<h1>Tableau de bord</h1><p class="sub">L'état de ton catalogue en un coup d'œil.</p>
+<div class="card health"><div class="dot {cls}"></div><div><div class="t">{E(title)}</div><div class="m">{E(detail)}</div></div></div>
+<div class="grid">
+  {_stat("tv", "Chaînes", g("live"), sub("live"))}
+  {_stat("film", "Films", g("vod"), sub("vod"))}
+  {_stat("film", "Séries", g("series"), sub("series"))}
+  {_stat("radio", "Radios", len(refdata.radios()), "françaises, avec logos")}
+</div>
+<div class="card"><h2>Vérification des flux</h2>
+  <p class="hint">Chaque nuit, entre {config.CHECK_START} h et {config.CHECK_END} h, le moteur teste les flux un par un.</p>
+  <div class="bar"><i style="width:{pct}%"></i></div>
+  <div class="row" style="color:var(--muted);font-size:13.5px"><span>{t["testes"]} testés · {t["restants"]} restants</span>
+  <span style="text-align:right">{t["morts"]} en panne retirés</span></div></div>
+<div class="grid">
+  {_stat("star", "Fiches TMDB", tm["trouves"] if tm else "—", f'{tm["introuvables"]} introuvables' if tm else "clé TMDB absente")}
+  {_stat("guide", "Guide TV", "Prêt" if epg.available() else "—", f"{config.EPG_DAYS} jours de programmes")}
+  {_stat("users", "Profils", len(settings.profiles()) + 1, "dont le profil principal")}
+</div>
+<div class="card"><h2>Actions rapides</h2><p class="hint">Elles tournent en arrière-plan : reviens dans quelques minutes pour voir le résultat.</p>
+<form method="post" action="/reglages/action" data-busy><div class="actions">{buttons}</div></form></div>
+<a href="/deconnexion" class="btn ghost mobile-only">{ICONS["logout"]}Se déconnecter</a>"""
 
 
-def _profiles_html() -> str:
-    rows = []
-    for i, p in enumerate(settings.profiles() + [{}]):
-        opts = "".join(
-            f'<option value="{v}"{" selected" if str(p.get("age_max") or "") == v else ""}>{label}</option>'
-            for v, label in AGES
-        )
-        new = not p
-        rows.append(f"""
-        <div class="row" style="border-bottom:1px solid #eee;padding:6px 0">
-          <input name="nom" placeholder="{'Nouveau profil' if new else 'Nom'}" value="{html.escape(p.get('nom', ''))}" size="10">
-          <input name="identifiant" placeholder="identifiant" value="{html.escape(p.get('identifiant', ''))}" size="10">
-          <input name="mot_de_passe" placeholder="mot de passe" value="{html.escape(p.get('mot_de_passe', ''))}" size="10">
-          <select name="age_max">{opts}</select>
-          {'' if new else f'<label><input type="checkbox" name="supprimer" value="{i}"> supprimer</label>'}
-        </div>""")
-    return "".join(rows)
+def _sortable(action: str, items: list[str], placeholder: str, disabled: str) -> str:
+    lis = "".join(_li(x) for x in items)
+    return f"""<form method="post" action="{action}"><div data-sortable>
+<div class="add"><input type="text" placeholder="{E(placeholder)}"{disabled}><button type="button" class="btn ghost"{disabled}>{ICONS["plus"]}Ajouter</button></div>
+<ul class="sortable">{lis}</ul><textarea name="texte" hidden></textarea>
+<div class="savebar"><button class="btn"{disabled}>{ICONS["check"]}Enregistrer</button></div></div></form>"""
 
 
-def _dead_html() -> str:
+def _li(name: str) -> str:
+    return (f'<li><span class="n"></span><span class="grip">{ICONS["grip"]}</span><span class="name">{E(name)}</span>'
+            f'<button type="button" class="mv up" title="Monter">{ICONS["up"]}</button>'
+            f'<button type="button" class="mv down" title="Descendre">{ICONS["down"]}</button>'
+            f'<button type="button" class="mv del" title="Retirer">{ICONS["x"]}</button></li>')
+
+
+def _tab_channels(disabled: str) -> str:
+    chips = "".join(
+        f'<span class="chip"><span>{E(w)}</span><button type="button" title="Retirer">{ICONS["x"]}</button></span>'
+        for w in config.KEEP_KEYWORDS
+    )
+    return f"""
+<h1>Chaînes</h1><p class="sub">Ordre d'affichage et chaînes à garder.</p>
+<div class="card"><h2>Ordre des chaînes TNT</h2>
+<p class="hint">Glisse les chaînes, ou utilise les flèches. Celles de cette liste forment le groupe « TNT », dans cet ordre.</p>
+{_sortable("/reglages/ordre", _lines("ordre_chaines.txt"), "Nom d'une chaîne, ex. Paris Première", disabled)}</div>
+<div class="card"><h2>Chaînes thématiques à garder</h2>
+<p class="hint">Toute chaîne dont le nom contient un de ces mots est gardée, même en VO, et rangée dans « Sagas 24/7 ».</p>
+<form method="post" action="/reglages/mots"><div data-chips><div class="chips">{chips}</div>
+<div class="add"><input type="text" placeholder="Ex. disney, james bond…"{disabled}><button type="button" class="btn ghost"{disabled}>{ICONS["plus"]}Ajouter</button></div>
+<textarea name="texte" hidden></textarea>
+<div class="savebar"><button class="btn"{disabled}>{ICONS["check"]}Enregistrer</button></div></div></form></div>"""
+
+
+def _tab_radios(disabled: str) -> str:
+    found = {r["name"] for r in refdata.radios()}
+    wanted = _lines("radios.txt")
+    missing = [w for w in wanted if w not in found]
+    miss = (f'<p class="hint" style="color:var(--warn)">Introuvables pour l\'instant : {E(", ".join(missing))}</p>'
+            if missing and found else "")
+    return f"""
+<h1>Radios</h1><p class="sub">Les radios françaises proposées dans le groupe « Radios ».</p>
+<div class="card"><h2>Radios à garder</h2>
+<p class="hint">Le flux et le logo de chaque radio sont trouvés automatiquement. Écris le nom tel qu'on le connaît (ex. « Nostalgie »).</p>{miss}
+{_sortable("/reglages/radios", wanted, "Nom d'une radio, ex. Radio Nova", disabled)}</div>"""
+
+
+def _profile_card(p: dict) -> str:
+    opts = "".join(
+        f'<option value="{v}"{" selected" if str(p.get("age_max") or "") == v else ""}>{E(label)}</option>'
+        for v, label in AGES
+    )
+    return f"""<div class="profile"><div class="head"><div class="avatar"></div>
+<div><b>{E(p.get("nom", "") or "Nouveau profil")}</b></div><span class="badge"></span></div>
+<div class="fields">
+<div><label class="f">Prénom</label><input type="text" name="nom" value="{E(p.get("nom", ""))}" placeholder="Ex. Maëva"></div>
+<div class="row"><div><label class="f">Identifiant</label><input type="text" name="identifiant" value="{E(p.get("identifiant", ""))}" autocapitalize="off"></div>
+<div><label class="f">Mot de passe</label><div class="pw"><input type="password" name="mot_de_passe" value="{E(p.get("mot_de_passe", ""))}"><button type="button" title="Afficher">{ICONS["eye"]}</button></div></div></div>
+<div><label class="f">Ce qu'il peut voir</label><select name="age_max">{opts}</select></div>
+<button type="button" class="btn small danger remove">{ICONS["x"]}Supprimer</button></div></div>"""
+
+
+def _tab_profiles(disabled: str) -> str:
+    cards = "".join(_profile_card(p) for p in settings.profiles())
+    kids = ", ".join(settings.DEFAULT_KIDS_GROUPS)
+    return f"""
+<h1>Profils</h1><p class="sub">Un accès par personne. Les profils enfants ne voient que ce qui est de leur âge.</p>
+<form method="post" action="/reglages/profils"><div class="profiles">
+<div class="profile main"><div class="head"><div class="avatar">{E(config.MOTEUR_USER[:1].upper())}</div>
+<div><b>{E(config.MOTEUR_USER)}</b><div class="hint" style="margin:0">Profil principal</div></div><span class="badge">Tout</span></div>
+<p class="hint" style="margin:0">Accès complet et à cette page. Identifiants définis dans le fichier .env.</p></div>
+{cards}
+<div class="profile new">{ICONS["plus"]}<span>Ajouter un profil</span></div></div>
+<p class="hint">Un profil enfant voit seulement les chaînes {E(kids)}, et les films/séries classés pour son âge (ou en animation / familial si l'âge est inconnu).</p>
+<div class="savebar"><button class="btn"{disabled}>{ICONS["check"]}Enregistrer les profils</button></div></form>
+<template id="tpl-profile">{_profile_card({})}</template>"""
+
+
+def _tab_fiches(q: str, disabled: str) -> str:
+    results = ""
+    if q:
+        with db.session() as conn:
+            rows = conn.execute(
+                "SELECT s.type, s.id, s.name, t.data FROM streams s "
+                "LEFT JOIN tmdb t ON t.type = s.type AND t.id = s.id "
+                "WHERE s.type IN ('vod', 'series') AND s.keep = 1 AND s.name LIKE ? LIMIT 30",
+                (f"%{q}%",),
+            ).fetchall()
+        cards = []
+        for r in rows:
+            cur = json.loads(r["data"]) if r["data"] else None
+            poster = f'<img src="{E(cur["poster"])}" alt="" loading="lazy">' if cur and cur.get("poster") else '<div class="noposter">Pas d\'affiche</div>'
+            cur_txt = f'{cur["title"]} ({cur["year"]})' if cur else "Aucune fiche associée"
+            kind = "Film" if r["type"] == "vod" else "Série"
+            from urllib.parse import quote
+            search = f'https://www.themoviedb.org/search?query={quote(cur["title"] if cur else r["name"])}'
+            cards.append(f"""<div class="fiche">{poster}<div class="info">
+<span class="tag">{kind}</span><div class="cur">{E(cur_txt)}</div>
+<div class="prov">Nom chez le fournisseur : {E(r["name"])}</div>
+<form method="post" action="/reglages/tmdb" style="margin-top:10px">
+<input type="hidden" name="type" value="{r["type"]}"><input type="hidden" name="id" value="{E(r["id"])}">
+<input type="number" name="tmdb_id" placeholder="N° TMDB" inputmode="numeric"{disabled}>
+<button class="btn small"{disabled}>Corriger</button>
+<a class="btn small ghost" href="{E(search)}" target="_blank" rel="noopener">{ICONS["search"]}Chercher sur TMDB</a></form></div></div>""")
+        results = '<div class="results">' + "".join(cards) + "</div>" if cards else '<div class="empty">Aucun film ou série trouvé.</div>'
+    return f"""
+<h1>Fiches films & séries</h1><p class="sub">Corrige un film ou une série associé à la mauvaise fiche.</p>
+<div class="card"><form method="get" action="/reglages#fiches" class="add" style="margin:0">
+<input type="search" name="q" value="{E(q)}" placeholder="Titre d'un film ou d'une série"><button class="btn">{ICONS["search"]}Chercher</button></form>
+<p class="hint" style="margin:12px 0 0">Ouvre « Chercher sur TMDB », trouve la bonne fiche : son numéro est dans l'adresse (ex. themoviedb.org/movie/<b>27205</b>).</p></div>
+{results}"""
+
+
+def _tab_dead(disabled: str) -> str:
     with db.session() as conn:
         rows = conn.execute(
             "SELECT type, id, name, checked_at FROM streams WHERE status = 'dead' "
-            "ORDER BY checked_at DESC LIMIT 50"
+            "ORDER BY checked_at DESC LIMIT 100"
         ).fetchall()
-    if not rows:
-        return "<p><small>Aucun flux mort.</small></p>"
-    out = ["<table><tr><th>Nom</th><th>Type</th><th></th></tr>"]
-    for r in rows:
-        out.append(
-            f"<tr><td>{html.escape(r['name'])}</td><td>{r['type']}</td><td>"
-            f"<form method=post action=/reglages/reactiver style=margin:0>"
-            f"<input type=hidden name=type value={r['type']}><input type=hidden name=id value={html.escape(r['id'])}>"
-            f"<button class=alt>Retester</button></form></td></tr>"
-        )
-    out.append("</table>")
-    return "".join(out)
+    labels = {"live": "Chaîne", "vod": "Film", "series": "Série"}
+    items = "".join(
+        f"""<div class="item"><span class="tag">{labels.get(r["type"], r["type"])}</span><span class="name" title="{E(r["name"])}">{E(r["name"])}</span>
+<form method="post" action="/reglages/reactiver" style="margin:0"><input type="hidden" name="type" value="{r["type"]}"><input type="hidden" name="id" value="{E(r["id"])}">
+<button class="btn small ghost"{disabled}>Retester</button></form></div>"""
+        for r in rows
+    )
+    body = f'<div class="list">{items}</div>' if items else '<div class="empty">Aucun flux en panne. 👍</div>'
+    return f"""
+<h1>Flux en panne</h1><p class="sub">Retirés après deux échecs à 12 h d'intervalle. « Retester » les remet en service jusqu'au prochain test.</p>
+<div class="card">{body}</div>"""
 
 
-def _search_html(q: str) -> str:
-    if not q:
-        return ""
+def _dead_count() -> int:
     with db.session() as conn:
-        rows = conn.execute(
-            "SELECT s.type, s.id, s.name, t.data FROM streams s "
-            "LEFT JOIN tmdb t ON t.type = s.type AND t.id = s.id "
-            "WHERE s.type IN ('vod', 'series') AND s.keep = 1 AND s.name LIKE ? LIMIT 20",
-            (f"%{q}%",),
-        ).fetchall()
-    if not rows:
-        return "<p><small>Aucun résultat.</small></p>"
-    out = ["<table><tr><th>Nom fournisseur</th><th>Fiche actuelle</th><th>N° TMDB</th></tr>"]
-    for r in rows:
-        cur = json.loads(r["data"]) if r["data"] else None
-        cur_txt = f"{cur['title']} ({cur['year']}) #{cur['tmdb_id']}" if cur else "aucune"
-        out.append(
-            f"<tr><td>{html.escape(r['name'])}<br><small>{r['type']}</small></td>"
-            f"<td>{html.escape(cur_txt)}</td><td>"
-            f"<form method=post action=/reglages/tmdb class=row style=margin:0>"
-            f"<input type=hidden name=type value={r['type']}><input type=hidden name=id value={html.escape(r['id'])}>"
-            f"<input name=tmdb_id size=7 inputmode=numeric placeholder=12345><button>OK</button></form></td></tr>"
-        )
-    out.append("</table><p><small>Le numéro TMDB se trouve dans l'adresse de la fiche sur themoviedb.org "
-               "(ex. themoviedb.org/movie/<b>27205</b>).</small></p>")
-    return "".join(out)
+        return conn.execute("SELECT COUNT(*) FROM streams WHERE status = 'dead'").fetchone()[0]
 
 
 @router.get("/reglages", response_class=HTMLResponse, dependencies=[Depends(_admin)])
 async def page(msg: str = "", q: str = ""):
-    mirror = config.MODE == "miroir"
-    disabled = " disabled" if mirror else ""
-    banner = (
-        '<p class="warn">Ceci est le <b>miroir de secours</b> (lecture seule). '
-        'Les réglages se modifient sur le NAS.</p>' if mirror else ""
-    )
-    note = f'<p class="msg">{html.escape(msg)}</p>' if msg else ""
-    words = "\n".join(config.KEEP_KEYWORDS)
-    body = f"""<!doctype html><html lang="fr"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>moteur-iptv</title>
-<style>{CSS}</style></head><body><main id="haut">
-<h1>moteur-iptv · réglages</h1>{banner}{note}
-
-<section><h2>État</h2>{_status_html()}</section>
-
-<section><h2>Actions</h2><form method=post action=/reglages/action class=row><fieldset{disabled} style="border:0;padding:0">
-<button name=action value=sync>Synchroniser</button>
-<button name=action value=check>Tester 20 flux</button>
-<button name=action value=tmdb>TMDB (50)</button>
-<button name=action value=epg>Refaire le guide TV</button>
-</fieldset></form><p><small>Les actions tournent en arrière-plan : recharge la page dans quelques minutes.</small></p></section>
-
-<section><h2>Profils</h2><p><small>Le profil principal utilise les identifiants du fichier .env.
-Les profils enfants ne voient que : {", ".join(settings.DEFAULT_KIDS_GROUPS)}, et les films/séries de leur âge.</small></p>
-<form method=post action=/reglages/profils><fieldset{disabled} style="border:0;padding:0">{_profiles_html()}
-<button>Enregistrer</button></fieldset></form></section>
-
-<section><h2>Ordre des chaînes (TNT)</h2><form method=post action=/reglages/ordre><fieldset{disabled} style="border:0;padding:0">
-<textarea name=texte>{html.escape(_read("ordre_chaines.txt"))}</textarea><button>Enregistrer</button></fieldset></form></section>
-
-<section><h2>Radios</h2><form method=post action=/reglages/radios><fieldset{disabled} style="border:0;padding:0">
-<textarea name=texte>{html.escape(_read("radios.txt"))}</textarea><button>Enregistrer</button></fieldset></form></section>
-
-<section><h2>Chaînes à garder (mots-clés)</h2><p><small>Gardées quelle que soit la langue, rangées dans « Sagas 24/7 ». Un mot-clé par ligne.</small></p>
-<form method=post action=/reglages/mots><fieldset{disabled} style="border:0;padding:0">
-<textarea name=texte style="min-height:120px">{html.escape(words)}</textarea><button>Enregistrer</button></fieldset></form></section>
-
-<section><h2>Corriger une fiche TMDB</h2>
-<form method=get action=/reglages class=row><input name=q value="{html.escape(q)}" placeholder="Titre du film ou de la série"><button>Chercher</button></form>
-{_search_html(q)}</section>
-
-<section><h2>Flux morts (50 derniers)</h2>{_dead_html()}</section>
-</main></body></html>"""
-    return HTMLResponse(body)
+    disabled = " disabled" if config.MODE == "miroir" else ""
+    banner = ('<div class="banner">Tu es sur le <b>miroir de secours</b> (VPS) : lecture seule. '
+              'Les réglages se modifient sur le NAS.</div>' if disabled else "")
+    toast = f'<div class="toast">{E(msg)}</div>' if msg else ""
+    dead = _dead_count()
+    tabs = [
+        ("accueil", "home", "Accueil", ""),
+        ("chaines", "tv", "Chaînes", ""),
+        ("radios", "radio", "Radios", ""),
+        ("profils", "users", "Profils", ""),
+        ("fiches", "film", "Fiches", ""),
+        ("pannes", "alert", "Pannes", f'<span class="count">{dead}</span>' if dead else ""),
+    ]
+    nav = "".join(f'<a href="#{k}" data-tab="{k}">{ICONS[i]}<span>{label}</span>{extra}</a>' for k, i, label, extra in tabs)
+    nav += f'<a href="/deconnexion" class="logout">{ICONS["logout"]}<span>Quitter</span></a>'
+    sections = {
+        "accueil": _tab_home(disabled),
+        "chaines": _tab_channels(disabled),
+        "radios": _tab_radios(disabled),
+        "profils": _tab_profiles(disabled),
+        "fiches": _tab_fiches(q, disabled),
+        "pannes": _tab_dead(disabled),
+    }
+    body = "".join(f'<section class="tab" id="{k}">{v}</section>' for k, v in sections.items())
+    return HTMLResponse(f"""<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f1115">
+<title>moteur-iptv</title><style>{CSS}</style></head><body>
+<div class="app"><nav class="side"><div class="brand"><div class="logo">{ICONS["logo"]}</div>moteur-iptv</div>{nav}</nav>
+<main>{banner}{body}</main></div>{toast}
+<template id="tpl-item">{_li("")}</template><template id="ic-x">{ICONS["x"]}</template>
+<script>{JS}</script></body></html>""")
 
 
 # ---------------------------------------------------------------- actions
@@ -240,7 +365,7 @@ async def action(request: Request):
 async def save_order(request: Request):
     _write("ordre_chaines.txt", (await request.form()).get("texte", ""))
     await asyncio.to_thread(cache.rebuild)
-    return _back("Ordre des chaînes enregistré.")
+    return _back("Ordre des chaînes enregistré.", "chaines")
 
 
 @router.post("/reglages/radios", dependencies=[Depends(_admin), Depends(_writable)])
@@ -251,7 +376,7 @@ async def save_radios(request: Request):
         refdata.refresh()
         cache.rebuild()
     await _background(refresh)
-    return _back("Radios enregistrées : mise à jour en cours.")
+    return _back("Radios enregistrées : logos et flux en cours de mise à jour.", "radios")
 
 
 @router.post("/reglages/mots", dependencies=[Depends(_admin), Depends(_writable)])
@@ -264,7 +389,7 @@ async def save_words(request: Request):
             db.recompute(conn, "live")
         cache.rebuild()
     await asyncio.to_thread(apply)
-    return _back("Mots-clés enregistrés.")
+    return _back("Mots-clés enregistrés.", "chaines")
 
 
 @router.post("/reglages/profils", dependencies=[Depends(_admin), Depends(_writable)])
@@ -285,7 +410,7 @@ async def save_profiles(request: Request):
         })
     settings.put("profils", profiles)
     await asyncio.to_thread(cache.rebuild)
-    return _back(f"{len(profiles)} profil(s) enregistré(s).")
+    return _back(f"{len(profiles)} profil(s) enregistré(s).", "profils")
 
 
 @router.post("/reglages/reactiver", dependencies=[Depends(_admin), Depends(_writable)])
@@ -301,7 +426,7 @@ async def revive(request: Request):
             db.recompute(conn, form.get("type"))
         cache.rebuild()
     await asyncio.to_thread(apply)
-    return _back("Flux remis en service : il sera retesté cette nuit.")
+    return _back("Flux remis en service : il sera retesté cette nuit.", "pannes")
 
 
 @router.post("/reglages/tmdb", dependencies=[Depends(_admin), Depends(_writable)])
@@ -309,8 +434,65 @@ async def fix_tmdb(request: Request):
     form = await request.form()
     tid = (form.get("tmdb_id") or "").strip()
     if not tid.isdigit():
-        return _back("Numéro TMDB invalide.")
+        return _back("Numéro TMDB invalide.", "fiches")
     if not tmdb.enabled():
-        return _back("Clé TMDB absente dans le .env.")
+        return _back("Clé TMDB absente dans le .env.", "fiches")
     data = await asyncio.to_thread(tmdb.fix, form.get("type"), form.get("id"), int(tid))
-    return _back(f"Fiche corrigée : {data['title']} ({data['year']})." if data else "Numéro TMDB introuvable.")
+    return _back(f"Fiche corrigée : {data['title']} ({data['year']})." if data else "Numéro TMDB introuvable.", "fiches")
+
+
+# ---------------------------------------------------------------- connexion
+
+def _login_page(error: str = "") -> HTMLResponse:
+    err = f'<div class="err">{E(error)}</div>' if error else ""
+    return HTMLResponse(f"""<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f1115">
+<title>Connexion · moteur-iptv</title><style>{CSS}
+.login{{min-height:100vh;display:grid;place-items:center;padding:20px}}
+.login .card{{width:100%;max-width:380px;padding:28px}}
+.login .brand{{display:flex!important;justify-content:center;padding:0 0 6px;font-size:20px}}
+.login .brand .logo{{width:42px;height:42px}}
+.login .sub{{text-align:center}}
+.login .fields{{display:grid;gap:14px;margin-top:8px}}
+.login .btn{{width:100%;justify-content:center;padding:12px}}
+.err{{background:rgba(255,107,107,.12);border:1px solid rgba(255,107,107,.35);color:#ffb3b3;
+  border-radius:10px;padding:10px 12px;font-size:14px}}
+</style></head><body><div class="login"><div class="card">
+<div class="brand"><div class="logo">{ICONS["logo"]}</div>moteur-iptv</div>
+<p class="sub">Connecte-toi pour gérer ton catalogue.</p>
+<form method="post" action="/connexion" class="fields">{err}
+<div><label class="f" for="u">Identifiant</label><input type="text" id="u" name="identifiant" autocomplete="username" autocapitalize="off" required autofocus></div>
+<div><label class="f" for="p">Mot de passe</label><div class="pw"><input type="password" id="p" name="mot_de_passe" autocomplete="current-password" required>
+<button type="button" title="Afficher" onclick="const i=document.getElementById('p');i.type=i.type==='password'?'text':'password'">{ICONS["eye"]}</button></div></div>
+<button class="btn">Se connecter</button></form></div></div></body></html>""")
+
+
+@router.get("/connexion", response_class=HTMLResponse)
+async def login_form(request: Request):
+    if _valid(request.cookies.get(COOKIE)):
+        return RedirectResponse("/reglages", status_code=303)
+    return _login_page()
+
+
+@router.post("/connexion")
+async def login(request: Request):
+    form = await request.form()
+    user, pwd = str(form.get("identifiant", "")).strip(), str(form.get("mot_de_passe", ""))
+    ok = secrets.compare_digest(user.encode(), config.MOTEUR_USER.encode()) and \
+        secrets.compare_digest(pwd.encode(), config.MOTEUR_PASS.encode())
+    if not ok:
+        await asyncio.sleep(1.5)  # ralentit les essais au hasard
+        return _login_page("Identifiant ou mot de passe incorrect.")
+    expires = int(time.time()) + SESSION_DAYS * 86400
+    resp = RedirectResponse("/reglages", status_code=303)
+    https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    resp.set_cookie(COOKIE, _sign(expires), max_age=SESSION_DAYS * 86400,
+                    httponly=True, samesite="lax", secure=https)
+    return resp
+
+
+@router.get("/deconnexion")
+async def logout():
+    resp = RedirectResponse("/connexion", status_code=303)
+    resp.delete_cookie(COOKIE)
+    return resp
