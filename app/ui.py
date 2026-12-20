@@ -233,8 +233,9 @@ if(pgrid){
 document.querySelectorAll('.pw button').forEach(b=>b.onclick=()=>{const i=b.previousElementSibling;i.type=i.type==='password'?'text':'password'});
 
 // --- confirmation des actions longues ---
+// (désactivés juste après l'envoi : un bouton désactivé n'est pas transmis avec le formulaire)
 document.querySelectorAll('form[data-busy]').forEach(f=>f.addEventListener('submit',()=>{
-  f.querySelectorAll('button').forEach(b=>b.disabled=true)}));
+  setTimeout(()=>f.querySelectorAll('button').forEach(b=>b.disabled=true),0)}));
 """
 
 _P = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'
