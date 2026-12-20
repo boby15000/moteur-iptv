@@ -319,7 +319,7 @@ def _tab_provider(disabled: str) -> str:
             f'<div class="stat"><div class="k">{E(k)}</div><div class="v" style="font-size:20px">{E(str(v))}</div></div>'
             for k, v in rows) + "</div>"
     return f"""
-<h1>Fournisseur</h1><p class="sub">Tes codes Xtream. Ils restent sur ton NAS (et sur le miroir de secours).</p>
+<h1>Comptes et clés</h1><p class="sub">Tes codes Xtream et les clés des services utilisés. Ils restent sur ton NAS (et sur le miroir de secours).</p>
 <div class="card"><h2>Coller le lien de ton fournisseur</h2>
 <p class="hint">Le plus simple : colle le lien M3U ou Xtream reçu (ex. http://abc.tv:8080/get.php?username=…&amp;password=…). Les champs se remplissent tout seuls.</p>
 <input type="text" id="lien" placeholder="Colle ton lien ici"{disabled}></div>
@@ -332,6 +332,7 @@ def _tab_provider(disabled: str) -> str:
 <div id="ftest" class="hint" style="margin:14px 0 0"></div>{known}
 <div class="savebar" style="margin-top:16px"><button type="button" class="btn ghost" id="btest"{disabled}>{ICONS["check"]}Tester la connexion</button>
 <button class="btn"{disabled}>{ICONS["sync"]}Enregistrer et synchroniser</button></div></div></form>
+{_keys_card(disabled)}
 <script>
 (function(){{
   const f=document.getElementById('fform'),out=document.getElementById('ftest');
@@ -353,6 +354,48 @@ def _tab_provider(disabled: str) -> str:
 </script>"""
 
 
+SERVICES = [
+    ("tmdb", "TMDB", "Affiches, synopsis, âges, acteurs, sagas.",
+     "https://www.themoviedb.org/settings/api", "Clé API (v3) ou jeton de lecture"),
+    ("mdblist", "MDBList", "Notes IMDb, Rotten Tomatoes, Letterboxd… (gratuit : 1 000 demandes par jour).",
+     "https://mdblist.com/preferences/", "Clé API"),
+    ("ntfy", "Alertes ntfy", "Notifications sur ton téléphone (appli ntfy). Choisis un nom difficile à deviner.",
+     "https://ntfy.sh", "https://ntfy.sh/moteur-iptv-xxxx"),
+]
+
+
+def _key_value(service: str) -> str:
+    return {"tmdb": config.TMDB_API_KEY, "mdblist": config.MDBLIST_API_KEY, "ntfy": config.NTFY_URL}[service]
+
+
+def _keys_card(disabled: str) -> str:
+    rows = []
+    for sid, name, desc, link, ph in SERVICES:
+        kind = "text" if sid == "ntfy" else "password"
+        state = '<span class="badge">Enregistrée</span>' if _key_value(sid) else '<span class="badge kid">Absente</span>'
+        rows.append(f"""<div style="border-top:1px solid var(--line);padding-top:14px;margin-top:14px">
+<div class="row" style="flex-wrap:nowrap"><b style="flex:0 0 auto">{E(name)}</b><span style="flex:1"></span>{state}</div>
+<p class="hint" style="margin:4px 0 8px">{E(desc)} <a href="{link}" target="_blank" rel="noopener">Obtenir</a></p>
+<div class="pw"><input type="{kind}" name="{sid}" value="{E(_key_value(sid))}" placeholder="{E(ph)}" autocapitalize="off"{disabled}>
+{'' if kind == 'text' else f'<button type="button" title="Afficher">{ICONS["eye"]}</button>'}</div>
+<div class="row" style="margin-top:8px;flex-wrap:nowrap"><button type="button" class="btn small ghost ktest" data-service="{sid}"{disabled}>Tester</button>
+<span class="hint kout" style="margin:0;flex:3"></span></div></div>""")
+    return f"""<form method="post" action="/reglages/cles" id="kform"><div class="card"><h2>Clés des services</h2>
+<p class="hint">Facultatives. Une clé saisie ici remplace celle du fichier .env.</p>{"".join(rows)}
+<div class="savebar" style="margin-top:16px"><button class="btn"{disabled}>{ICONS["check"]}Enregistrer les clés</button></div></div></form>
+<script>
+document.querySelectorAll('#kform .ktest').forEach(b=>b.onclick=async()=>{{
+  const out=b.parentElement.querySelector('.kout'),f=document.getElementById('kform');
+  const fd=new FormData();fd.append('service',b.dataset.service);fd.append('valeur',f[b.dataset.service].value);
+  out.style.color='';out.textContent='Test en cours…';
+  try{{const d=await (await fetch('/reglages/cles/test',{{method:'POST',body:fd}})).json();
+    out.style.color=d.ok?'var(--ok)':'var(--bad)';out.textContent=d.message;}}
+  catch(_){{out.style.color='var(--bad)';out.textContent='Le test a échoué.'}}
+}});
+document.querySelectorAll('#kform .pw button').forEach(b=>b.onclick=()=>{{const i=b.previousElementSibling;i.type=i.type==='password'?'text':'password'}});
+</script>"""
+
+
 def _dead_count() -> int:
     with db.session() as conn:
         return conn.execute("SELECT COUNT(*) FROM streams WHERE status = 'dead'").fetchone()[0]
@@ -367,7 +410,7 @@ async def page(msg: str = "", q: str = ""):
     dead = _dead_count()
     tabs = [
         ("accueil", "home", "Accueil", ""),
-        ("fournisseur", "server", "Fournisseur", "" if config.provider_ready() else '<span class="count">!</span>'),
+        ("fournisseur", "server", "Comptes", "" if config.provider_ready() else '<span class="count">!</span>'),
         ("chaines", "tv", "Chaînes", ""),
         ("radios", "radio", "Radios", ""),
         ("profils", "users", "Profils", ""),
@@ -595,3 +638,63 @@ async def save_provider(request: Request):
         tmdb.run()
     await _background(full)
     return _back("Codes enregistrés. Synchronisation en cours : le catalogue arrive dans quelques minutes.", "accueil")
+
+
+# ---------------------------------------------------------------- clés des services
+
+async def _check_key(service: str, value: str) -> tuple[bool, str]:
+    import httpx
+    from urllib.parse import urlparse
+    value = value.strip()
+    if not value:
+        return False, "Champ vide."
+    try:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as c:
+            if service == "tmdb":
+                bearer = len(value) > 40
+                r = await c.get("https://api.themoviedb.org/3/configuration",
+                                headers={"Authorization": f"Bearer {value}"} if bearer else {},
+                                params={} if bearer else {"api_key": value})
+                if r.status_code == 200:
+                    return True, "Clé TMDB valide."
+                return False, "Clé TMDB refusée." if r.status_code in (401, 403) else f"Réponse inattendue de TMDB ({r.status_code})."
+            if service == "mdblist":
+                r = await c.get("https://api.mdblist.com/user", params={"apikey": value})
+                if r.status_code == 200:
+                    d = r.json()
+                    used, limit = d.get("api_requests_count"), d.get("api_requests")
+                    extra = f" ({used} / {limit} demandes aujourd'hui)" if used is not None and limit else ""
+                    return True, f"Clé MDBList valide{extra}."
+                return False, "Clé MDBList refusée." if r.status_code in (401, 403) else f"Réponse inattendue de MDBList ({r.status_code})."
+            if service == "ntfy":
+                u = urlparse(value)
+                topic = u.path.strip("/")
+                if u.scheme not in ("http", "https") or not topic:
+                    return False, "Adresse invalide : ex. https://ntfy.sh/moteur-iptv-xxxx"
+                r = await c.post(f"{u.scheme}://{u.netloc}", json={
+                    "topic": topic, "title": "moteur-iptv", "message": "Test : les alertes arrivent bien sur ce téléphone.",
+                    "tags": ["tv"]})
+                return (True, "Notification de test envoyée : vérifie ton téléphone.") if r.status_code < 300 \
+                    else (False, f"ntfy a refusé ({r.status_code}).")
+    except Exception:
+        return False, "Service injoignable pour le moment."
+    return False, "Service inconnu."
+
+
+@router.post("/reglages/cles/test", dependencies=[Depends(_admin)])
+async def test_key(request: Request):
+    form = await request.form()
+    ok, msg = await _check_key(str(form.get("service", "")), str(form.get("valeur", "")))
+    return {"ok": ok, "message": msg}
+
+
+@router.post("/reglages/cles", dependencies=[Depends(_admin), Depends(_writable)])
+async def save_keys(request: Request):
+    form = await request.form()
+    before = config.TMDB_API_KEY
+    keys = {sid: str(form.get(sid, "")).strip() for sid, *_ in SERVICES}
+    settings.put("cles", keys)
+    if keys["tmdb"] and keys["tmdb"] != before:
+        await _background(tmdb.run)  # nouvelle clé TMDB : on complète les fiches tout de suite
+        return _back("Clés enregistrées. Les fiches TMDB sont en cours de complétion.", "fournisseur")
+    return _back("Clés enregistrées.", "fournisseur")

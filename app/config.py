@@ -44,6 +44,9 @@ WHISPER_MODEL = _env("WHISPER_MODEL", "tiny")           # tiny | base | small
 # TMDB (clé API v3 ou jeton de lecture v4) — https://www.themoviedb.org/settings/api
 TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "").strip()
 
+# MDBList (notes IMDb, Rotten Tomatoes, Letterboxd...) — https://mdblist.com/preferences/
+MDBLIST_API_KEY = os.environ.get("MDBLIST_API_KEY", "").strip()
+
 # Chaînes à garder quelle que soit leur langue (mots-clés, séparés par des virgules)
 KEEP_KEYWORDS = [
     k.strip().lower()
