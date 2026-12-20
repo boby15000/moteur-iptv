@@ -26,6 +26,9 @@ def _keep(lang: str) -> int:
 
 
 def run() -> dict:
+    if not config.provider_ready():
+        log.info("Fournisseur non configuré : synchro ignorée")
+        return {"status": "fournisseur non configuré"}
     if not _lock.acquire(blocking=False):
         return {"status": "déjà en cours"}
     try:

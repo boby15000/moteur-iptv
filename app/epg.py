@@ -32,6 +32,8 @@ def _when(value: str) -> dt.datetime | None:
 
 
 def build() -> dict:
+    if not config.provider_ready():
+        return {"status": "fournisseur non configuré"}
     _, live = cache.structured("live")
     wanted = {str(it.get("epg_channel_id")) for it in live if it.get("epg_channel_id")}
     logos = {str(it["epg_channel_id"]): it.get("stream_icon") for it in live if it.get("epg_channel_id")}

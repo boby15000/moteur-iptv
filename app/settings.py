@@ -16,6 +16,11 @@ def _path() -> str:
 
 
 def _apply() -> None:
+    f = _data.get("fournisseur")
+    if f and f.get("url"):
+        config.PROVIDER_URL = f["url"].strip().rstrip("/")
+        config.PROVIDER_USER = f.get("identifiant", "").strip()
+        config.PROVIDER_PASS = f.get("mot_de_passe", "").strip()
     words = _data.get("mots_cles")
     if words is not None:
         config.KEEP_KEYWORDS[:] = [w.strip().lower() for w in words if w.strip()]

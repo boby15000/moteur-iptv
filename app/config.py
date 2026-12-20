@@ -9,9 +9,14 @@ def _env(name: str, default: str | None = None) -> str:
 
 
 # Fournisseur IPTV (source)
-PROVIDER_URL = _env("PROVIDER_URL").rstrip("/")  # ex : http://serveur.exemple:8080
-PROVIDER_USER = _env("PROVIDER_USER")
-PROVIDER_PASS = _env("PROVIDER_PASS")
+# (facultatif : se saisit aussi dans l'onglet « Fournisseur » de l'interface, qui a priorité)
+PROVIDER_URL = os.environ.get("PROVIDER_URL", "").strip().rstrip("/")  # ex : http://serveur.exemple:8080
+PROVIDER_USER = os.environ.get("PROVIDER_USER", "").strip()
+PROVIDER_PASS = os.environ.get("PROVIDER_PASS", "").strip()
+
+
+def provider_ready() -> bool:
+    return bool(PROVIDER_URL and PROVIDER_USER and PROVIDER_PASS)
 
 # Identifiants que tes applis utiliseront pour se connecter au moteur
 MOTEUR_USER = _env("MOTEUR_USER")

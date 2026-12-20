@@ -109,6 +109,8 @@ def _health() -> tuple[str, str, str]:
     info = json.loads(db.get_meta("user_info", "{}") or "{}")
     exp = info.get("exp_date")
     days = (int(exp) - time.time()) / 86400 if str(exp or "").isdigit() else None
+    if not config.provider_ready():
+        return "bad", "Fournisseur non configuré", "Saisis tes codes Xtream dans l'onglet « Fournisseur »."
     if not last:
         return "warn", "Première synchronisation en cours", "Le catalogue sera prêt dans quelques minutes."
     if time.time() - int(last) > 36 * 3600:
@@ -303,6 +305,54 @@ def _tab_dead(disabled: str) -> str:
 <div class="card">{body}</div>"""
 
 
+def _tab_provider(disabled: str) -> str:
+    info = json.loads(db.get_meta("user_info", "{}") or "{}") if config.provider_ready() else {}
+    exp = info.get("exp_date")
+    known = ""
+    if info:
+        rows = [
+            ("Statut", info.get("status", "?")),
+            ("Expire le", time.strftime("%d/%m/%Y", time.localtime(int(exp))) if str(exp or "").isdigit() else "illimité"),
+            ("Connexions simultanées", info.get("max_connections", "?")),
+        ]
+        known = '<div class="grid" style="margin:16px 0 0">' + "".join(
+            f'<div class="stat"><div class="k">{E(k)}</div><div class="v" style="font-size:20px">{E(str(v))}</div></div>'
+            for k, v in rows) + "</div>"
+    return f"""
+<h1>Fournisseur</h1><p class="sub">Tes codes Xtream. Ils restent sur ton NAS (et sur le miroir de secours).</p>
+<div class="card"><h2>Coller le lien de ton fournisseur</h2>
+<p class="hint">Le plus simple : colle le lien M3U ou Xtream reçu (ex. http://abc.tv:8080/get.php?username=…&amp;password=…). Les champs se remplissent tout seuls.</p>
+<input type="text" id="lien" placeholder="Colle ton lien ici"{disabled}></div>
+<form method="post" action="/reglages/fournisseur" id="fform"><div class="card"><h2>Codes</h2>
+<div style="display:grid;gap:12px;margin-top:10px">
+<div><label class="f">Adresse du serveur</label><input type="text" name="url" value="{E(config.PROVIDER_URL)}" placeholder="http://abc.tv:8080" autocapitalize="off"{disabled}></div>
+<div class="row"><div><label class="f">Identifiant</label><input type="text" name="identifiant" value="{E(config.PROVIDER_USER)}" autocapitalize="off"{disabled}></div>
+<div><label class="f">Mot de passe</label><div class="pw"><input type="password" name="mot_de_passe" value="{E(config.PROVIDER_PASS)}"{disabled}><button type="button" title="Afficher">{ICONS["eye"]}</button></div></div></div>
+</div>
+<div id="ftest" class="hint" style="margin:14px 0 0"></div>{known}
+<div class="savebar" style="margin-top:16px"><button type="button" class="btn ghost" id="btest"{disabled}>{ICONS["check"]}Tester la connexion</button>
+<button class="btn"{disabled}>{ICONS["sync"]}Enregistrer et synchroniser</button></div></div></form>
+<script>
+(function(){{
+  const f=document.getElementById('fform'),out=document.getElementById('ftest');
+  document.getElementById('lien').addEventListener('input',e=>{{
+    try{{const u=new URL(e.target.value.trim());
+      f.url.value=u.origin;
+      if(u.searchParams.get('username'))f.identifiant.value=u.searchParams.get('username');
+      if(u.searchParams.get('password'))f.mot_de_passe.value=u.searchParams.get('password');
+      out.textContent='Champs remplis à partir du lien. Clique sur « Tester la connexion ».';out.style.color='';
+    }}catch(_){{}}
+  }});
+  document.getElementById('btest').onclick=async()=>{{
+    out.style.color='';out.textContent='Test en cours…';
+    try{{const r=await fetch('/reglages/fournisseur/test',{{method:'POST',body:new FormData(f)}});const d=await r.json();
+      out.style.color=d.ok?'var(--ok)':'var(--bad)';out.textContent=d.message;
+    }}catch(_){{out.style.color='var(--bad)';out.textContent='Le test a échoué.'}}
+  }};
+}})();
+</script>"""
+
+
 def _dead_count() -> int:
     with db.session() as conn:
         return conn.execute("SELECT COUNT(*) FROM streams WHERE status = 'dead'").fetchone()[0]
@@ -317,6 +367,7 @@ async def page(msg: str = "", q: str = ""):
     dead = _dead_count()
     tabs = [
         ("accueil", "home", "Accueil", ""),
+        ("fournisseur", "server", "Fournisseur", "" if config.provider_ready() else '<span class="count">!</span>'),
         ("chaines", "tv", "Chaînes", ""),
         ("radios", "radio", "Radios", ""),
         ("profils", "users", "Profils", ""),
@@ -327,6 +378,7 @@ async def page(msg: str = "", q: str = ""):
     nav += f'<a href="/deconnexion" class="logout">{ICONS["logout"]}<span>Quitter</span></a>'
     sections = {
         "accueil": _tab_home(disabled),
+        "fournisseur": _tab_provider(disabled),
         "chaines": _tab_channels(disabled),
         "radios": _tab_radios(disabled),
         "profils": _tab_profiles(disabled),
@@ -496,3 +548,50 @@ async def logout():
     resp = RedirectResponse("/connexion", status_code=303)
     resp.delete_cookie(COOKIE)
     return resp
+
+
+# ---------------------------------------------------------------- fournisseur
+
+async def _check_provider(url: str, user: str, pwd: str) -> tuple[bool, str, dict]:
+    import httpx
+    if not (url and user and pwd):
+        return False, "Remplis l'adresse, l'identifiant et le mot de passe.", {}
+    try:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as c:
+            r = await c.get(f"{url.rstrip('/')}/player_api.php", params={"username": user, "password": pwd})
+            data = r.json()
+    except Exception:
+        return False, "Serveur injoignable : vérifie l'adresse (avec http:// et le port).", {}
+    info = data.get("user_info") if isinstance(data, dict) else None
+    if not info or str(info.get("auth", "1")) == "0":
+        return False, "Identifiant ou mot de passe refusé par le fournisseur.", {}
+    exp = info.get("exp_date")
+    when = time.strftime("%d/%m/%Y", time.localtime(int(exp))) if str(exp or "").isdigit() else "sans date de fin"
+    return True, (f"Connexion réussie · abonnement {info.get('status', '?')} jusqu'au {when} · "
+                  f"{info.get('max_connections', '?')} connexion(s) simultanée(s)."), info
+
+
+@router.post("/reglages/fournisseur/test", dependencies=[Depends(_admin)])
+async def test_provider(request: Request):
+    form = await request.form()
+    ok, msg, _ = await _check_provider(str(form.get("url", "")).strip(), str(form.get("identifiant", "")).strip(),
+                                       str(form.get("mot_de_passe", "")).strip())
+    return {"ok": ok, "message": msg}
+
+
+@router.post("/reglages/fournisseur", dependencies=[Depends(_admin), Depends(_writable)])
+async def save_provider(request: Request):
+    form = await request.form()
+    url = str(form.get("url", "")).strip().rstrip("/")
+    user, pwd = str(form.get("identifiant", "")).strip(), str(form.get("mot_de_passe", "")).strip()
+    ok, msg, _ = await _check_provider(url, user, pwd)
+    if not ok:
+        return _back(f"Non enregistré : {msg}", "fournisseur")
+    settings.put("fournisseur", {"url": url, "identifiant": user, "mot_de_passe": pwd})
+
+    def full():
+        sync.run()
+        epg.build()
+        tmdb.run()
+    await _background(full)
+    return _back("Codes enregistrés. Synchronisation en cours : le catalogue arrive dans quelques minutes.", "accueil")

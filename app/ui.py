@@ -263,6 +263,7 @@ ICONS = {
     "eye": _svg('<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
     "plus": _svg('<path d="M12 5v14M5 12h14"/>'),
     "search": _svg('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>'),
+    "server": _svg('<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>'),
     "logout": _svg('<path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/>'),
     "logo": _svg('<rect x="2" y="7" width="20" height="13" rx="2"/><path d="M10 11l5 2.5-5 2.5z" fill="currentColor"/>'),
 }

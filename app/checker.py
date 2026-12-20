@@ -195,6 +195,8 @@ def _save(results: list[dict]) -> None:
 
 def run(limit: int | None = None) -> dict:
     """Teste les flux tant qu'on est dans la plage horaire (ou jusqu'à `limit` si donné)."""
+    if not config.provider_ready():
+        return {"status": "fournisseur non configuré"}
     if not _run_lock.acquire(blocking=False):
         return {"status": "déjà en cours"}
     done = dead = 0
