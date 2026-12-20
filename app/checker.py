@@ -91,14 +91,12 @@ def _probe(url: str) -> list[str] | None:
         return None
     if not any(s.get("codec_type") in ("video", "audio") for s in streams):
         return None
-    langs = [
-        ((s.get("tags") or {}).get("language") or "").lower()
-        for s in streams if s.get("codec_type") == "audio"
-    ]
-    return [l for l in langs if l not in IGNORED_TAGS]
+    # toutes les pistes, dans l'ordre (« und » compris) : les applis s'en servent pour choisir le français
+    return [((s.get("tags") or {}).get("language") or "").lower() for s in streams if s.get("codec_type") == "audio"]
 
 
 def _lang_from_tags(langs: list[str]) -> str | None:
+    langs = [l for l in langs if l not in IGNORED_TAGS]
     if not langs:
         return None
     return "fr" if any(l in FR_TAGS for l in langs) else "other"
@@ -172,7 +170,7 @@ def _check(row) -> dict:
                 except Exception:
                     log.exception("Whisper en échec (%s %s)", kind, sid)
                     probe_lang = None
-        result = {"status": "ok", "fail_count": 0, "probe_lang": probe_lang}
+        result = {"status": "ok", "fail_count": 0, "probe_lang": probe_lang, "audio": json.dumps(langs) if langs else None}
 
     time.sleep(config.TEST_PAUSE)
     result.update({"type": kind, "id": sid})
@@ -203,8 +201,9 @@ def _save(results: list[dict]) -> None:
     with db.session() as conn:
         conn.executemany(
             "UPDATE streams SET status = :status, fail_count = :fail_count, "
-            f"probe_lang = :probe_lang, checked_at = {now} WHERE type = :type AND id = :id",
-            results,
+            f"probe_lang = :probe_lang, audio = COALESCE(:audio, audio), checked_at = {now} "
+            "WHERE type = :type AND id = :id",
+            [{"audio": None, **r} for r in results],
         )
         for kind in {r["type"] for r in results}:
             db.recompute(conn, kind)
@@ -233,10 +232,7 @@ def run(limit: int | None = None) -> dict:
                 results = [r for r in results if not r.get("blocked")]
                 if results:
                     _save(results)
-                if blocked:
-                    log.warning("Refus du fournisseur : tests en pause")
-                    break
-                cache.rebuild()
+                    cache.rebuild()
                 done += len(results)
                 dead += sum(1 for r in results if r["status"] == "dead")
                 failed = sum(1 for r in results if r["fail_count"] > 0)
@@ -246,6 +242,9 @@ def run(limit: int | None = None) -> dict:
                         f"{failed} flux sur {len(results)} ne répondent pas lors des derniers tests.", 12,
                     )
                 log.info("Tests : %d flux vérifiés (%d morts dans ce lot)", done, dead)
+                if blocked:
+                    log.warning("Refus du fournisseur : tests en pause")
+                    break
     finally:
         _run_lock.release()
     return {"testés": done, "morts": dead}

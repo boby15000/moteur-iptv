@@ -22,11 +22,19 @@ MIN_GENRE = 5
 
 def _rows(conn, kind):
     return conn.execute(
-        "SELECT s.id, s.name, s.category_id, s.raw, c.name AS cat_name FROM streams s "
+        "SELECT s.id, s.name, s.category_id, s.raw, s.audio, c.name AS cat_name FROM streams s "
         "LEFT JOIN categories c ON c.type = s.type AND c.id = s.category_id "
         "WHERE s.type = ? AND s.keep = 1",
         (kind,),
     ).fetchall()
+
+
+def _load(r) -> dict:
+    """JSON d'origine du fournisseur + ordre des pistes audio vu par les tests (pour choisir le français)."""
+    raw = json.loads(r["raw"])
+    if r["audio"]:
+        raw["audio_langs"] = json.loads(r["audio"])
+    return raw
 
 
 def _sort_key(item: dict) -> str:
@@ -55,7 +63,7 @@ def _live(conn) -> tuple[list, list, dict]:
         if is_radio and radios:
             continue  # remplacées par la liste de radios connues
 
-        raw = json.loads(r["raw"])
+        raw = _load(r)
         key = rules.norm(r["name"]) or f"id{r['id']}"
         ref = refdata.channel(r["name"])
         tnt = order.get(key)
@@ -280,7 +288,7 @@ def _vod(conn, fiches: dict, notes: dict) -> tuple[list, list, dict]:
     films, replays, cat_names = [], {}, {}
 
     for r in _rows(conn, "vod"):
-        raw = json.loads(r["raw"])
+        raw = _load(r)
         cat_name = r["cat_name"] or ""
         if rules.is_replay_category(cat_name):
             channel = _channel_of(cat_name, r["name"])
@@ -324,7 +332,7 @@ def _vod(conn, fiches: dict, notes: dict) -> tuple[list, list, dict]:
 def _series(conn, fiches: dict, notes: dict) -> tuple[list, list, dict]:
     series, cat_names = [], {}
     for r in _rows(conn, "series"):
-        raw = json.loads(r["raw"])
+        raw = _load(r)
         t = fiches.get(("series", r["id"]))
         if t:
             _apply_tmdb(raw, t, r["name"])

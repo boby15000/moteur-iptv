@@ -56,6 +56,7 @@ MIGRATIONS = {
     "fail_count": "INTEGER NOT NULL DEFAULT 0",
     "probe_lang": "TEXT",                  # fr | other | unsure | NULL
     "checked_at": "INTEGER",
+    "audio": "TEXT",                       # langues des pistes audio, dans l'ordre (JSON)
 }
 
 
