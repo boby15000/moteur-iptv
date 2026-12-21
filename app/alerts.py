@@ -17,6 +17,8 @@ def send(key: str, title: str, message: str, every_hours: float = 24) -> None:
     last = db.get_meta(f"alerte_{key}")
     if last and time.time() - float(last) < every_hours * 3600:
         return
+    from .provider import redact
+    title, message = redact(title), redact(message)  # jamais les codes du fournisseur dans une alerte
     u = urlparse(config.NTFY_URL)
     server, topic = f"{u.scheme}://{u.netloc}", u.path.strip("/")
     try:

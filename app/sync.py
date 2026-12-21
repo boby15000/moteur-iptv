@@ -25,6 +25,10 @@ def _keep(lang: str) -> int:
     return 0
 
 
+def running() -> bool:
+    return _lock.locked()
+
+
 def run() -> dict:
     if not config.provider_ready():
         log.info("Fournisseur non configuré : synchro ignorée")
@@ -48,10 +52,18 @@ def _run() -> dict:
         db.set_meta(conn, "user_info", json.dumps(info.get("user_info", {})))
     _check_expiry(info.get("user_info") or {})
 
+    errors = []
     for kind, (cat_action, list_action, id_field) in ACTIONS.items():
         log.info("Synchro %s...", kind)
-        categories = provider.get(cat_action) or []
-        items = provider.get(list_action) or []
+        try:
+            categories = provider.get(cat_action) or []
+            items = provider.get(list_action) or []
+        except provider.ProviderError as e:
+            # cette rubrique garde sa liste précédente ; les autres continuent
+            log.warning("Synchro %s impossible : %s", kind, e)
+            errors.append(f"{kind} : {e}")
+            stats[kind] = {"erreur": str(e)}
+            continue
 
         cat_names = {}
         cat_lang = {}
@@ -111,6 +123,10 @@ def _run() -> dict:
 
     cache.rebuild()
 
+    if len(errors) == len(ACTIONS):
+        raise provider.ProviderError("; ".join(errors))
+    if errors:
+        stats["incomplet"] = errors
     stats["durée_s"] = round(time.time() - started)
     return stats
 

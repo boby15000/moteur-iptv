@@ -32,7 +32,7 @@ def record(source: str, code: int, detail: str = "") -> None:
     with _lock:
         _events.append((time.time(), source, int(code)))
     log.warning("Refus du fournisseur : HTTP %s (%s) %s", code, source, detail)
-    if source == "tests":
+    if source in ("tests", "synchro"):
         with db.session() as conn:
             db.set_meta(conn, "tests_pause", str(int(time.time()) + PAUSE_TESTS))
 

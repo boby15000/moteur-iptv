@@ -15,7 +15,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import alerts, cache, config, db, health, provider
+from . import alerts, cache, config, db, health, provider, sync
 
 log = logging.getLogger("moteur.check")
 
@@ -43,7 +43,7 @@ def _url(kind: str, sid: str, raw: dict) -> str | None:
         return provider.stream_url("movie", f"{sid}.{raw.get('container_extension') or 'mp4'}")
 
     # Série : on teste le premier épisode disponible
-    info = provider.get("get_series_info", timeout=30, series_id=sid) or {}
+    info = provider.get("get_series_info", timeout=30, retries=False, series_id=sid) or {}
     episodes = info.get("episodes") or {}
     if isinstance(episodes, dict):
         keys = sorted(episodes, key=lambda k: int(k) if str(k).isdigit() else 9999)
@@ -146,6 +146,10 @@ def _check(row) -> dict:
 
     try:
         url = _url(kind, sid, raw)
+    except provider.ProviderError as e:
+        if e.status in TEST_BLOCK:
+            return {"type": kind, "id": sid, "blocked": True}
+        url = None
     except Exception:
         url = None
 
@@ -221,6 +225,9 @@ def run(limit: int | None = None) -> dict:
     try:
         with ThreadPoolExecutor(max_workers=config.TEST_CONNECTIONS) as pool:
             while limit is not None or in_window():
+                if sync.running() or health.tests_paused():  # la synchro passe d'abord ; refus récent = pause
+                    log.info("Tests suspendus (synchro en cours ou refus récent du fournisseur)")
+                    break
                 size = BATCH if limit is None else min(BATCH, limit - done)
                 if size <= 0:
                     break

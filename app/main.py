@@ -26,6 +26,8 @@ from . import (
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+for _h in logging.getLogger().handlers:
+    _h.addFilter(provider.RedactFilter())  # jamais les codes du fournisseur dans les journaux
 log = logging.getLogger("moteur")
 
 
@@ -43,16 +45,25 @@ async def _scheduler():
         await _safe_sync()
 
 
+SYNC_RETRIES = (20, 60)  # minutes : si la synchro échoue, nouveaux essais plus tard dans la nuit
+
+
 async def _safe_sync():
-    try:
-        stats = await asyncio.to_thread(sync.run)
-        log.info("Synchro terminée : %s", stats)
-        alerts.clear("fournisseur")
-    except Exception as e:
-        log.exception("Échec de la synchro")
-        alerts.send("fournisseur", "Fournisseur IPTV injoignable",
-                    f"La synchro de la nuit a échoué : {e}", 6)
-        return
+    for attempt in range(len(SYNC_RETRIES) + 1):
+        try:
+            stats = await asyncio.to_thread(sync.run)
+            log.info("Synchro terminée : %s", stats)
+            alerts.clear("fournisseur")
+            break
+        except Exception as e:
+            log.warning("Échec de la synchro (essai %d) : %s", attempt + 1, provider.redact(e))
+            if attempt < len(SYNC_RETRIES):
+                await asyncio.sleep(SYNC_RETRIES[attempt] * 60)
+                continue
+            alerts.send("fournisseur", "Synchro IPTV impossible",
+                        f"Après 3 essais, le fournisseur refuse toujours : {e}. "
+                        "Le catalogue d'hier reste en place ; nouvel essai la nuit prochaine.", 6)
+            return
     for name, fn in (("Guide TV", epg.build), ("TMDB", tmdb.run), ("MDBList", mdblist.run),
                      ("Souhaits", extras.check_wishes)):
         try:
