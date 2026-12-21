@@ -46,6 +46,9 @@ def poll() -> dict:
     """Vérification légère du compte (une seule demande, sans flux vidéo)."""
     if not config.provider_ready():
         return {}
+    last = json.loads(db.get_meta("fournisseur_etat", "{}") or "{}")
+    if blocked() and time.time() - last.get("at", 0) < RETRY_EVERY - 60:
+        return last  # pendant un blocage : pas plus d'une vérification par heure
     url = f"{config.PROVIDER_URL}/player_api.php"
     params = {"username": config.PROVIDER_USER, "password": config.PROVIDER_PASS}
     state: dict = {"at": int(time.time())}
@@ -80,6 +83,13 @@ def status() -> tuple[str, str, str]:
     """(niveau, titre, explication) ; niveau = ok | partiel | total | inconnu."""
     if not config.provider_ready():
         return "inconnu", "Fournisseur non configuré", ""
+    b = blocked()
+    if b:
+        hm = lambda ts: time.strftime("%H:%M", time.localtime(ts))
+        since = time.strftime("%d/%m à %H:%M", time.localtime(b["depuis"]))
+        return "total" if not b.get("action") else "partiel", f"Synchro bloquée par le fournisseur depuis le {since}", \
+            f"Vérification automatique toutes les heures (prochaine à {hm(b['prochain'])}) : " \
+            "la synchro repartira toute seule et tu seras prévenu par ntfy. Inutile de cliquer sur Synchroniser."
     st = json.loads(db.get_meta("fournisseur_etat", "{}") or "{}")
     if not st:
         return "inconnu", "État du fournisseur pas encore vérifié", ""
@@ -123,3 +133,47 @@ def zap_check_allowed() -> bool:
         return True
     _, max_cons = connections()
     return max_cons >= 2  # « auto » : jamais avec un abonnement à une seule connexion
+
+
+# ---------------------------------------------------------------- vérification horaire d'un blocage
+
+RETRY_EVERY = 3600  # une seule demande légère par heure tant que le fournisseur bloque
+
+
+def blocked() -> dict:
+    """Synchro en attente de déblocage : {depuis, action, prochain, raison} ou {}."""
+    return json.loads(db.get_meta("blocage", "{}") or "{}")
+
+
+def mark_blocked(action: str | None, reason: str) -> None:
+    b = blocked()
+    now = int(time.time())
+    with db.session() as conn:
+        db.set_meta(conn, "blocage", json.dumps({
+            "depuis": b.get("depuis") or now, "action": action, "raison": reason[:200], "prochain": now + RETRY_EVERY,
+        }))
+
+
+def clear_blocked() -> None:
+    with db.session() as conn:
+        conn.execute("DELETE FROM meta WHERE key = 'blocage'")
+
+
+def retry_due() -> bool:
+    """Tente la demande qui bloquait, une fois par heure ; True quand le fournisseur répond de nouveau."""
+    from . import provider  # import tardif (provider dépend de ce module)
+    b = blocked()
+    if not b or time.time() < b.get("prochain", 0):
+        return False
+    try:
+        provider.get(b.get("action"), timeout=60, retries=False)
+    except provider.ProviderError as e:
+        log.info("Toujours bloqué : %s (nouvelle vérification dans 1 h)", e)
+        mark_blocked(b.get("action"), str(e))
+        return False
+    minutes = int((time.time() - b["depuis"]) / 60)
+    log.info("Fournisseur débloqué après %d min", minutes)
+    alerts.send("debloque", "Fournisseur débloqué ✅",
+                f"L'accès répond de nouveau (après {minutes // 60} h {minutes % 60:02d}). La synchro démarre.", 0)
+    clear_blocked()
+    return True

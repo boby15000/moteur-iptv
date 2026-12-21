@@ -82,6 +82,11 @@ async def _check_scheduler():
                 await asyncio.to_thread(fn)
             except Exception:
                 log.exception("Échec : %s", name)
+        try:
+            if await asyncio.to_thread(health.retry_due):
+                asyncio.create_task(_safe_sync())  # débloqué : synchro tout de suite
+        except Exception:
+            log.exception("Échec : vérification du blocage")
         await asyncio.sleep(600)
         if checker.in_window():
             try:

@@ -25,9 +25,10 @@ _last_call = 0.0
 class ProviderError(Exception):
     """Erreur du fournisseur, sans codes dans le message."""
 
-    def __init__(self, message: str, status: int | None = None):
+    def __init__(self, message: str, status: int | None = None, action: str | None = None):
         super().__init__(message)
         self.status = status
+        self.action = action
 
 
 def redact(text: str) -> str:
@@ -84,7 +85,7 @@ def get(action: str | None = None, timeout: float = 300, retries: bool = True, *
                 log.warning("Fournisseur injoignable (%s), nouvel essai dans %d s", label, waits[attempt])
                 time.sleep(waits[attempt])
                 continue
-            raise ProviderError(f"Fournisseur injoignable ({label}) : {type(e).__name__}") from None
+            raise ProviderError(f"Fournisseur injoignable ({label}) : {type(e).__name__}", None, action) from None
         if r.status_code in RETRY_CODES and attempt < len(waits):
             wait = waits[attempt]
             try:
@@ -97,12 +98,12 @@ def get(action: str | None = None, timeout: float = 300, retries: bool = True, *
             continue
         if r.status_code >= 400:
             _note(r.status_code)
-            raise ProviderError(f"Le fournisseur a répondu HTTP {r.status_code} ({label})", r.status_code)
+            raise ProviderError(f"Le fournisseur a répondu HTTP {r.status_code} ({label})", r.status_code, action)
         try:
             return r.json()
         except ValueError:
-            raise ProviderError(f"Réponse illisible du fournisseur ({label})") from None
-    raise ProviderError(f"Le fournisseur refuse encore après plusieurs essais ({label})")
+            raise ProviderError(f"Réponse illisible du fournisseur ({label})", None, action) from None
+    raise ProviderError(f"Le fournisseur refuse encore après plusieurs essais ({label})", None, action)
 
 
 def _note(code: int) -> None:

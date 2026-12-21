@@ -4,7 +4,7 @@ import logging
 import threading
 import time
 
-from . import alerts, cache, config, db, filters, provider, refdata
+from . import alerts, cache, config, db, filters, health, provider, refdata
 
 log = logging.getLogger("moteur.sync")
 
@@ -46,7 +46,11 @@ def _run() -> dict:
     stats = {}
 
     refdata.refresh()
-    info = provider.get(timeout=60)
+    try:
+        info = provider.get(timeout=60)
+    except provider.ProviderError as e:
+        health.mark_blocked(None, str(e))
+        raise
 
     with db.session() as conn:
         db.set_meta(conn, "user_info", json.dumps(info.get("user_info", {})))
@@ -62,6 +66,7 @@ def _run() -> dict:
             # cette rubrique garde sa liste précédente ; les autres continuent
             log.warning("Synchro %s impossible : %s", kind, e)
             errors.append(f"{kind} : {e}")
+            health.mark_blocked(e.action or cat_action, str(e))
             stats[kind] = {"erreur": str(e)}
             continue
 
@@ -123,6 +128,8 @@ def _run() -> dict:
 
     cache.rebuild()
 
+    if not errors:
+        health.clear_blocked()
     if len(errors) == len(ACTIONS):
         raise provider.ProviderError("; ".join(errors))
     if errors:
