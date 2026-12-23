@@ -33,6 +33,8 @@ def run() -> dict:
     if not config.provider_ready():
         log.info("Fournisseur non configuré : synchro ignorée")
         return {"status": "fournisseur non configuré"}
+    if health.blocked() and not health.retry_due(force=True):
+        return {"status": "toujours bloqué par le fournisseur (prochaine vérification dans 1 h)"}
     if not _lock.acquire(blocking=False):
         return {"status": "déjà en cours"}
     try:

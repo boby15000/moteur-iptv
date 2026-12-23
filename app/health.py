@@ -47,8 +47,8 @@ def poll() -> dict:
     if not config.provider_ready():
         return {}
     last = json.loads(db.get_meta("fournisseur_etat", "{}") or "{}")
-    if blocked() and time.time() - last.get("at", 0) < RETRY_EVERY - 60:
-        return last  # pendant un blocage : pas plus d'une vérification par heure
+    if blocked():
+        return last  # pendant un blocage, seule la vérification horaire (retry_due) interroge le fournisseur
     url = f"{config.PROVIDER_URL}/player_api.php"
     params = {"username": config.PROVIDER_USER, "password": config.PROVIDER_PASS}
     state: dict = {"at": int(time.time())}
@@ -67,6 +67,8 @@ def poll() -> dict:
         state["erreur"] = str(e)[:120]
     with db.session() as conn:
         db.set_meta(conn, "fournisseur_etat", json.dumps(state))
+    if "erreur" in state or state.get("http") in BLOCK_CODES:
+        mark_blocked(None, f"HTTP {state.get('http')}" if "http" in state else state["erreur"])  # passe en rythme horaire
     _alert(state)
     return state
 
@@ -74,7 +76,8 @@ def poll() -> dict:
 def _alert(state: dict) -> None:
     level, title, _ = status()
     if level == "total":
-        alerts.send("blocage_total", "Fournisseur bloqué ⛔", title, 6)
+        alerts.send("blocage_total", "Fournisseur bloqué ⛔",
+                    f"{title}. Le moteur vérifie une fois par heure et te préviendra du déblocage.", 24 * 365)
     elif level == "ok":
         alerts.clear("blocage_total")
 
@@ -87,7 +90,8 @@ def status() -> tuple[str, str, str]:
     if b:
         hm = lambda ts: time.strftime("%H:%M", time.localtime(ts))
         since = time.strftime("%d/%m à %H:%M", time.localtime(b["depuis"]))
-        return "total" if not b.get("action") else "partiel", f"Synchro bloquée par le fournisseur depuis le {since}", \
+        what = "Accès bloqué" if not b.get("action") else "Synchro bloquée"
+        return "total" if not b.get("action") else "partiel", f"{what} par le fournisseur depuis le {since}", \
             f"Vérification automatique toutes les heures (prochaine à {hm(b['prochain'])}) : " \
             "la synchro repartira toute seule et tu seras prévenu par ntfy. Inutile de cliquer sur Synchroniser."
     st = json.loads(db.get_meta("fournisseur_etat", "{}") or "{}")
@@ -159,11 +163,11 @@ def clear_blocked() -> None:
         conn.execute("DELETE FROM meta WHERE key = 'blocage'")
 
 
-def retry_due() -> bool:
+def retry_due(force: bool = False) -> bool:
     """Tente la demande qui bloquait, une fois par heure ; True quand le fournisseur répond de nouveau."""
     from . import provider  # import tardif (provider dépend de ce module)
     b = blocked()
-    if not b or time.time() < b.get("prochain", 0):
+    if not b or (not force and time.time() < b.get("prochain", 0)):
         return False
     try:
         provider.get(b.get("action"), timeout=60, retries=False)
@@ -176,4 +180,7 @@ def retry_due() -> bool:
     alerts.send("debloque", "Fournisseur débloqué ✅",
                 f"L'accès répond de nouveau (après {minutes // 60} h {minutes % 60:02d}). La synchro démarre.", 0)
     clear_blocked()
+    alerts.clear("blocage_total")
+    with db.session() as conn:
+        conn.execute("DELETE FROM meta WHERE key = 'fournisseur_etat'")  # nouvelle vérification complète
     return True

@@ -220,6 +220,9 @@ async def player_api(request: Request):
         return Response(raw, media_type="application/json")
 
     if action in PASSTHROUGH:
+        b = health.blocked()
+        if b and not b.get("action"):  # accès bloqué : inutile d'insister (ça prolonge le blocage)
+            return JSONResponse({"error": "Fournisseur momentanément bloqué"}, status_code=503)
         extra = {k: v for k, v in p.items() if k not in ("username", "password", "action")}
         try:
             resp = await provider.aget(action, **extra)
