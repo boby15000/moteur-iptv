@@ -37,12 +37,12 @@ def build() -> dict:
     _, live = cache.structured("live")
     wanted = {str(it.get("epg_channel_id")) for it in live if it.get("epg_channel_id")}
     logos = {str(it["epg_channel_id"]): it.get("stream_icon") for it in live if it.get("epg_channel_id")}
-    # Chaînes avec replay : on garde aussi les émissions passées (jusqu'à 7 jours), pour chercher dans le replay
+    # Chaînes avec replay : on garde aussi les émissions passées (jusqu'à 14 jours), pour chercher dans le replay
     archive = {}
     for it in live:
         if it.get("epg_channel_id") and str(it.get("tv_archive") or "0") == "1":
             try:
-                days = min(int(it.get("tv_archive_duration") or 1), 7)
+                days = min(int(it.get("tv_archive_duration") or 1), 14)
             except (TypeError, ValueError):
                 days = 1
             cid = str(it["epg_channel_id"])
