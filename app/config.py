@@ -37,6 +37,10 @@ KEEP_UNSURE = _env("KEEP_UNSURE", "true").lower() == "true"
 
 DB_PATH = _env("DB_PATH", "/data/moteur.db")
 
+# Tests de nuit (ouvrent chaque vidéo chez le fournisseur) : coupés par défaut, ils peuvent faire bloquer le compte.
+# À la place, la langue vient des noms et des fiches ouvertes, et les applis signalent les vidéos en panne.
+TESTS_NUIT = _env("TESTS_NUIT", "false").lower() == "true"
+
 # Test des flux
 TEST_CONNECTIONS = int(_env("TEST_CONNECTIONS", "1"))   # connexions simultanées pour les tests
 TEST_PAUSE = float(_env("TEST_PAUSE", "10"))            # pause (s) entre deux tests

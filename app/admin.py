@@ -152,6 +152,21 @@ def _changelog_html() -> str:
             f'<div style="margin-top:12px">{days}</div></details></div>')
 
 
+def _flux_card(t: dict, pct: int, paused: str) -> str:
+    if config.TESTS_NUIT:
+        return f"""<div class="card"><h2>Vérification des flux</h2>
+  <p class="hint">Chaque nuit, entre {config.CHECK_START} h et {config.CHECK_END} h, le moteur teste au plus {config.MAX_TESTS_NIGHT} flux.</p>{paused}
+  <div class="bar"><i style="width:{pct}%"></i></div>
+  <div class="row" style="color:var(--muted);font-size:13.5px"><span>{t["testes"]} testés · {t["restants"]} restants</span>
+  <span style="text-align:right">{t["morts"]} en panne retirés</span></div></div>"""
+    return f"""<div class="card"><h2>Vidéos en panne</h2>
+  <p class="hint">Pour ménager ton fournisseur, le moteur n'ouvre aucune vidéo de lui-même.
+  Quand une vidéo ne se lance pas dans tes applis, elles le signalent : après 2 échecs, elle est retirée
+  (et remise si elle remarche). La langue vient des noms et des fiches ouvertes.</p>
+  <div class="row" style="color:var(--muted);font-size:13.5px"><span>{t["morts"]} vidéo(s) retirée(s)</span>
+  <span style="text-align:right">voir l'onglet Pannes</span></div></div>"""
+
+
 def _tab_home(disabled: str) -> str:
     cls, title, detail = _health()
     stats = json.loads(db.get_meta("last_stats", "{}") or "{}")
@@ -196,11 +211,7 @@ def _tab_home(disabled: str) -> str:
   {_stat("film", "Séries", g("series"), sub("series"))}
   {_stat("radio", "Radios", len(refdata.radios()), "françaises, avec logos")}
 </div>
-<div class="card"><h2>Vérification des flux</h2>
-  <p class="hint">Chaque nuit, entre {config.CHECK_START} h et {config.CHECK_END} h, le moteur teste les flux un par un.</p>{paused}
-  <div class="bar"><i style="width:{pct}%"></i></div>
-  <div class="row" style="color:var(--muted);font-size:13.5px"><span>{t["testes"]} testés · {t["restants"]} restants</span>
-  <span style="text-align:right">{t["morts"]} en panne retirés</span></div></div>
+{_flux_card(t, pct, paused)}
 <div class="grid">
   {_stat("server", "Connexions", f"{active}/{max_cons}" if max_cons else "—", "utilisées en ce moment")}
   {_stat("star", "Fiches TMDB", tm["trouves"] if tm else "—", f'{tm["introuvables"]} introuvables' if tm else "clé TMDB absente")}

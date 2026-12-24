@@ -102,6 +102,20 @@ def rebuild() -> None:
     log.info("Cache reconstruit : %d listes, %d Ko compressés", len(new), size)
 
 
+_pending = threading.Event()
+
+
+def request_rebuild() -> None:
+    """Demande une reconstruction (faite au prochain passage du planificateur, pas à chaque info)."""
+    _pending.set()
+
+
+def rebuild_if_pending() -> None:
+    if _pending.is_set():
+        _pending.clear()
+        rebuild()
+
+
 def get(key: tuple) -> tuple[bytes, bytes]:
     with _lock:
         return _cache.get(key) or _pack([])

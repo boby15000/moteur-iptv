@@ -21,7 +21,7 @@ from fastapi.responses import (
 )
 
 from . import (
-    admin, alerts, cache, checker, config, db, epg, extras, health, mdblist, mirror, provider, refdata,
+    admin, alerts, cache, checker, config, db, epg, extras, health, mdblist, mirror, provider, refdata, reports,
     settings, sync, tmdb,
 )
 
@@ -87,8 +87,12 @@ async def _check_scheduler():
                 asyncio.create_task(_safe_sync())  # débloqué : synchro tout de suite
         except Exception:
             log.exception("Échec : vérification du blocage")
+        try:
+            await asyncio.to_thread(cache.rebuild_if_pending)
+        except Exception:
+            log.exception("Échec : reconstruction du catalogue")
         await asyncio.sleep(600)
-        if checker.in_window():
+        if config.TESTS_NUIT and checker.in_window():
             try:
                 stats = await asyncio.to_thread(checker.run)
                 log.info("Tests terminés : %s", stats)
@@ -231,8 +235,10 @@ async def player_api(request: Request):
                 health.record("fiches", e.response.status_code)
             return JSONResponse({"error": f"Fournisseur : HTTP {e.response.status_code}"}, status_code=502)
         if action == "get_vod_info" and p.get("vod_id"):
+            reports.harvest("vod", str(p["vod_id"]), resp)
             return tmdb.enrich_vod_info(p["vod_id"], resp)
         if action == "get_series_info" and p.get("series_id"):
+            reports.harvest("series", str(p["series_id"]), resp)
             return await asyncio.to_thread(tmdb.enrich_series_info, p["series_id"], resp)
         return resp
 
@@ -378,6 +384,21 @@ async def stream_short(username: str, password: str, stream_file: str):
     if radio:
         return RedirectResponse(radio, status_code=302)
     return RedirectResponse(await _target("live", stream_file), status_code=302)
+
+
+# ---------------------------------------------------------------- signalements des applis
+
+@app.api_route("/signaler", methods=["GET", "POST"])
+async def signal(request: Request):
+    """Une appli signale qu'une vidéo ne se lance pas (etat=echec) ou qu'elle marche (etat=ok)."""
+    p = dict(request.query_params)
+    if request.method == "POST":
+        p.update(dict(await request.form()))
+    if not _profile(p.get("username"), p.get("password")):
+        return JSONResponse({"error": "Accès refusé"}, status_code=401)
+    kind = {"movie": "vod", "live": "live", "vod": "vod", "series": "series"}.get(str(p.get("type")), "")
+    res = await asyncio.to_thread(reports.report, kind, str(p.get("id", "")), p.get("etat") == "ok")
+    return {"resultat": res}
 
 
 # ---------------------------------------------------------------- admin (JSON)
