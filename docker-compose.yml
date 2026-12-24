@@ -2,7 +2,7 @@
 services:
   moteur-iptv:
     image: ghcr.io/boby15000/moteur-iptv:latest
-    container_name: moteur-iptv
+    container_name: iptv-moteur
     restart: unless-stopped
     env_file: .env
     ports:
@@ -25,7 +25,7 @@ services:
   # Vérifie toutes les 5 min s'il existe une nouvelle image et redémarre le moteur
   watchtower:
     image: nickfedor/watchtower:latest
-    container_name: moteur-watchtower
+    container_name: iptv-maj
     restart: unless-stopped
     environment:
       - TZ=Europe/Paris
