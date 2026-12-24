@@ -37,6 +37,16 @@ def build() -> dict:
     _, live = cache.structured("live")
     wanted = {str(it.get("epg_channel_id")) for it in live if it.get("epg_channel_id")}
     logos = {str(it["epg_channel_id"]): it.get("stream_icon") for it in live if it.get("epg_channel_id")}
+    # Chaînes avec replay : on garde aussi les émissions passées (jusqu'à 7 jours), pour chercher dans le replay
+    archive = {}
+    for it in live:
+        if it.get("epg_channel_id") and str(it.get("tv_archive") or "0") == "1":
+            try:
+                days = min(int(it.get("tv_archive_duration") or 1), 7)
+            except (TypeError, ValueError):
+                days = 1
+            cid = str(it["epg_channel_id"])
+            archive[cid] = max(archive.get(cid, 0), days)
     if not wanted:
         return {"status": "aucune chaîne avec guide"}
 
@@ -45,6 +55,7 @@ def build() -> dict:
     now = dt.datetime.now(dt.timezone.utc)
     start_min = now - dt.timedelta(hours=12)
     start_max = now + dt.timedelta(days=config.EPG_DAYS)
+    past_min = {cid: now - dt.timedelta(days=d) for cid, d in archive.items()}
 
     workdir = os.path.dirname(path())
     with tempfile.NamedTemporaryFile(dir=workdir, suffix=".xml", delete=False) as src:
@@ -80,10 +91,18 @@ def build() -> dict:
                         channels += 1
                     root.clear()
                 elif el.tag == "programme":
-                    if el.get("channel", "") in wanted:
+                    cid = el.get("channel", "")
+                    if cid in wanted:
                         start, stop = _when(el.get("start", "")), _when(el.get("stop", ""))
-                        if start and stop and stop >= start_min and start <= start_max:
+                        if start and stop and start <= start_max and stop >= start_min:
                             out.write(ET.tostring(el, encoding="unicode"))
+                            programmes += 1
+                        elif start and stop and cid in past_min and stop >= past_min[cid] and stop <= now:
+                            # émission passée d'une chaîne avec replay : titre et horaires seulement (guide léger)
+                            light = ET.Element("programme", {k: v for k, v in el.attrib.items()})
+                            for t in el.findall("title")[:1]:
+                                ET.SubElement(light, "title", t.attrib).text = t.text
+                            out.write(ET.tostring(light, encoding="unicode"))
                             programmes += 1
                     root.clear()
             out.write("</tv>\n")

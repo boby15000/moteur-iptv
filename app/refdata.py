@@ -82,17 +82,76 @@ def _radio_api(client: httpx.Client, path: str, params: dict):
     raise RuntimeError("Radio Browser injoignable")
 
 
+# Article Wikipédia de chaque radio connue : son image principale est le logo officiel
+WIKI_TITLES = {
+    "france inter": "France Inter", "franceinfo": "Franceinfo (radio)", "france culture": "France Culture",
+    "france musique": "France Musique", "fip": "FIP (radio)", "mouv": "Mouv'", "ici": "Ici (réseau de radios)",
+    "rtl": "RTL (radio)", "rtl2": "RTL2", "fun radio": "Fun Radio", "europe 1": "Europe 1", "europe 2": "Europe 2",
+    "rmc": "RMC (radio)", "bfm radio": "BFM Radio", "sud radio": "Sud Radio", "nrj": "NRJ (radio)",
+    "nostalgie": "Nostalgie (radio)", "cherie fm": "Chérie FM", "rire et chansons": "Rire et Chansons",
+    "skyrock": "Skyrock", "rfm": "RFM (radio)", "radio classique": "Radio Classique", "radio nova": "Radio Nova",
+    "tsf jazz": "TSF Jazz", "jazz radio": "Jazz Radio", "oui fm": "Oüi FM", "radio fg": "Radio FG",
+    "m radio": "M Radio", "latina": "Latina (radio)", "radio meuh": "Radio Meuh",
+}
+WIKI_API = "https://fr.wikipedia.org/w/api.php"
+
+
+def _wiki_logos(client: httpx.Client, names: list[str]) -> dict[str, str]:
+    """Logo (image principale de l'article Wikipédia, en PNG 300 px) pour chaque radio ; recherche si l'article est inconnu."""
+    out: dict[str, str] = {}
+    base = {"action": "query", "format": "json", "prop": "pageimages", "piprop": "thumbnail", "pithumbsize": "300"}
+    by_norm = {rules.norm(k): v for k, v in WIKI_TITLES.items()}
+    titles = {rules.norm(n): by_norm.get(rules.norm(n)) for n in names}
+    known = [t for t in titles.values() if t]
+    by_title: dict[str, str] = {}
+    try:
+        for i in range(0, len(known), 40):
+            r = client.get(WIKI_API, params={**base, "redirects": "1", "titles": "|".join(known[i:i + 40])}).json()
+            q = r.get("query", {})
+            alias = {a["from"]: a["to"] for a in q.get("normalized", []) + q.get("redirects", [])}
+            pages = {p.get("title"): (p.get("thumbnail") or {}).get("source") for p in q.get("pages", {}).values()}
+            for t in known[i:i + 40]:
+                dest = alias.get(alias.get(t, t), alias.get(t, t))
+                if pages.get(dest):
+                    by_title[t] = pages[dest]
+    except Exception as e:
+        log.warning("Logos Wikipédia indisponibles : %s", e)
+        return out
+    for n in names:
+        key = rules.norm(n)
+        logo = by_title.get(titles[key] or "")
+        if not logo:  # radio ajoutée par toi : on cherche son article
+            try:
+                r = client.get(WIKI_API, params={**base, "generator": "search", "gsrlimit": "1",
+                                                 "gsrsearch": f"{n} station de radio"}).json()
+                pages = list(r.get("query", {}).get("pages", {}).values())
+                logo = pages and (pages[0].get("thumbnail") or {}).get("source")
+            except Exception:
+                logo = None
+        if logo:
+            out[key] = logo
+    return out
+
+
 def _refresh_radios() -> None:
-    path = _path("ref_radios.json")
+    path = _path("ref_radios2.json")
     if _fresh(path) and os.path.getmtime(path) >= os.path.getmtime(_path("radios.txt")):
         return
-    wanted = rules.radio_list()
-    headers = {"User-Agent": "moteur-iptv"}
+    # « Nom | adresse du logo » dans la liste : logo choisi à la main
+    wanted, manual = [], {}
+    for line in rules.radio_list():
+        name, _, logo = line.partition("|")
+        name = name.strip()
+        wanted.append(name)
+        if logo.strip().startswith("http"):
+            manual[rules.norm(name)] = logo.strip()
+    headers = {"User-Agent": "moteur-iptv/1.0 (https://github.com/boby15000/moteur-iptv)"}
     with httpx.Client(timeout=30, follow_redirects=True, headers=headers) as c:
         stations = _radio_api(c, "stations/search", {
             "countrycode": "FR", "order": "clickcount", "reverse": "true",
             "hidebroken": "true", "limit": "1000",
         })
+        wiki = _wiki_logos(c, [n for n in wanted if rules.norm(n) not in manual])
 
     by_norm: dict[str, dict] = {}
     for s in stations:  # déjà triées par popularité : on garde la plus écoutée
@@ -111,7 +170,7 @@ def _refresh_radios() -> None:
             "stream_id": RADIO_BASE + i + 1,
             "name": name,
             "url": st["url_resolved"],
-            "logo": st.get("favicon") or "",
+            "logo": manual.get(key) or wiki.get(key) or st.get("favicon") or "",
         })
 
     with open(path, "w", encoding="utf-8") as f:
@@ -140,7 +199,7 @@ def load() -> None:
     except (OSError, ValueError):
         _channels = {}
     try:
-        with open(_path("ref_radios.json"), encoding="utf-8") as f:
+        with open(_path("ref_radios2.json"), encoding="utf-8") as f:
             _radios = json.load(f)
     except (OSError, ValueError):
         _radios = []

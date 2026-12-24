@@ -263,7 +263,7 @@ def _tab_rangement(disabled: str) -> str:
     )
     found = {r["name"] for r in refdata.radios()}
     wanted = _lines("radios.txt")
-    missing = [w for w in wanted if w not in found]
+    missing = [w.split("|")[0].strip() for w in wanted if w.split("|")[0].strip() not in found]
     miss = (f'<p class="hint" style="color:var(--warn)">Introuvables pour l\'instant : {E(", ".join(missing))}</p>'
             if missing and found else "")
     return f"""
@@ -284,7 +284,8 @@ def _tab_rangement(disabled: str) -> str:
 <textarea name="texte" hidden></textarea>
 <div class="savebar"><button class="btn"{disabled}>{ICONS["check"]}Enregistrer</button></div></div></form></div>
 <div class="card"><h2>Radios</h2>
-<p class="hint">Le flux et le logo de chaque radio sont trouvés automatiquement. Écris le nom tel qu'on le connaît (ex. « Nostalgie »).</p>{miss}
+<p class="hint">Le flux et le logo de chaque radio sont trouvés automatiquement. Écris le nom tel qu'on le connaît (ex. « Nostalgie »).
+Logo pas bon ? Ajoute son adresse après le nom : « Nostalgie | https://…/logo.png ».</p>{miss}
 {_sortable("/reglages/radios", wanted, "Nom d'une radio, ex. Radio Nova", disabled)}</div>"""
 
 
