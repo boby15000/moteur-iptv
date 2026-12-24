@@ -87,6 +87,14 @@ def _live(conn) -> tuple[list, list, dict]:
         entries.append((gid, versions[0][1], key, best))
         if len(versions) > 1:
             variants[str(best["stream_id"])] = [(str(v[2]["stream_id"]), "ts") for v in versions]
+            # Meilleure version sans replay : on prend le replay d'une autre version de la même chaîne
+            if str(best.get("tv_archive") or "0") != "1":
+                arch = next((v[2] for v in versions if str(v[2].get("tv_archive") or "0") == "1"), None)
+                if arch:
+                    best["tv_archive"] = 1
+                    best["tv_archive_duration"] = arch.get("tv_archive_duration")
+                    best["epg_channel_id"] = best.get("epg_channel_id") or arch.get("epg_channel_id")
+                    variants[f"arch:{best['stream_id']}"] = [(str(arch["stream_id"]), "ts")]
 
     for i, radio in enumerate(radios):
         entries.append((rules.GROUP_ID["Radios"], i, "", {

@@ -126,6 +126,12 @@ def structured(kind: str, pid: str = "") -> tuple[list, list]:
         return _catalog.get((kind, pid), ([], []))
 
 
+def archive_id(stream_id: str) -> str:
+    """Identifiant chez le fournisseur de la version de la chaîne qui a le replay."""
+    v = variants("live", f"arch:{stream_id}")
+    return v[0][0] if v else stream_id
+
+
 def variants(kind: str, stream_id: str) -> list[tuple[str, str]]:
     with _lock:
         return _variants.get(kind, {}).get(stream_id, [])

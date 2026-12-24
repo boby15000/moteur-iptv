@@ -36,6 +36,14 @@ log = logging.getLogger("moteur")
 async def _scheduler():
     if db.get_meta("last_sync") is None:
         await _safe_sync()
+    if db.get_meta("guide_replay") != "2":  # mise à jour : guide refait une fois tout de suite (replay)
+        with db.session() as conn:
+            db.set_meta(conn, "guide_replay", "2")
+        try:
+            await asyncio.to_thread(cache.rebuild)
+            log.info("Guide TV terminé : %s", await asyncio.to_thread(epg.build))
+        except Exception:
+            log.exception("Échec : guide TV")
     while True:
         now = dt.datetime.now()
         target = now.replace(hour=config.SYNC_HOUR, minute=0, second=0, microsecond=0)
@@ -228,6 +236,8 @@ async def player_api(request: Request):
         if b and not b.get("action"):  # accès bloqué : inutile d'insister (ça prolonge le blocage)
             return JSONResponse({"error": "Fournisseur momentanément bloqué"}, status_code=503)
         extra = {k: v for k, v in p.items() if k not in ("username", "password", "action")}
+        if extra.get("stream_id"):
+            extra["stream_id"] = cache.archive_id(str(extra["stream_id"]))
         try:
             resp = await provider.aget(action, **extra)
         except httpx.HTTPStatusError as e:
@@ -349,9 +359,14 @@ async def timeshift(username: str, password: str, duration: str, start: str, str
     if not _profile(username, password):
         return PlainTextResponse("Accès refusé", status_code=401)
     return RedirectResponse(
-        f"{config.PROVIDER_URL}/timeshift/{config.PROVIDER_USER}/{config.PROVIDER_PASS}/{duration}/{start}/{stream_file}",
+        f"{config.PROVIDER_URL}/timeshift/{config.PROVIDER_USER}/{config.PROVIDER_PASS}/{duration}/{start}/{_arch_file(stream_file)}",
         status_code=302,
     )
+
+
+def _arch_file(stream_file: str) -> str:
+    sid, dot, ext = stream_file.partition(".")
+    return cache.archive_id(sid) + dot + ext
 
 
 @app.get("/streaming/timeshift.php")
@@ -360,6 +375,8 @@ async def timeshift_php(request: Request):
     if not _profile(p.get("username"), p.get("password")):
         return PlainTextResponse("Accès refusé", status_code=401)
     p.update({"username": config.PROVIDER_USER, "password": config.PROVIDER_PASS})
+    if p.get("stream"):
+        p["stream"] = _arch_file(p["stream"])
     return RedirectResponse(f"{config.PROVIDER_URL}/streaming/timeshift.php?{urlencode(p)}", status_code=302)
 
 
