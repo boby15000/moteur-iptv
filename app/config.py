@@ -39,7 +39,8 @@ DB_PATH = _env("DB_PATH", "/data/moteur.db")
 
 # Test des flux
 TEST_CONNECTIONS = int(_env("TEST_CONNECTIONS", "1"))   # connexions simultanées pour les tests
-TEST_PAUSE = float(_env("TEST_PAUSE", "2"))             # pause (s) entre deux tests
+TEST_PAUSE = float(_env("TEST_PAUSE", "10"))            # pause (s) entre deux tests
+MAX_TESTS_NIGHT = int(_env("MAX_TESTS_NIGHT", "400"))   # tests au maximum par nuit (ménage le fournisseur)
 CHECK_START = int(_env("CHECK_START", "1"))             # début de la plage de test (heure)
 CHECK_END = int(_env("CHECK_END", "7"))                 # fin de la plage de test (heure)
 RECHECK_DAYS = int(_env("RECHECK_DAYS", "30"))          # retester un flux après N jours

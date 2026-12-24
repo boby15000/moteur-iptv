@@ -181,6 +181,8 @@ def retry_due(force: bool = False) -> bool:
                 f"L'accès répond de nouveau (après {minutes // 60} h {minutes % 60:02d}). La synchro démarre.", 0)
     clear_blocked()
     alerts.clear("blocage_total")
+    with db.session() as conn:  # on laisse respirer : pas de tests de nuit pendant 6 h
+        db.set_meta(conn, "tests_pause", str(int(time.time()) + 6 * 3600))
     with db.session() as conn:
         conn.execute("DELETE FROM meta WHERE key = 'fournisseur_etat'")  # nouvelle vérification complète
     return True

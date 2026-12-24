@@ -21,7 +21,7 @@ log = logging.getLogger("moteur.check")
 
 FR_TAGS = {"fr", "fre", "fra", "fr-fr", "french", "vf", "vff"}
 IGNORED_TAGS = {"", "und", "unk", "unknown", "mul"}
-BATCH = 100
+BATCH = 25
 
 _run_lock = threading.Lock()
 _whisper_lock = threading.Lock()
@@ -140,14 +140,20 @@ def _whisper_lang(url: str) -> str | None:
 
 # ---------------------------------------------------------------- test d'un flux
 
+_stop = threading.Event()  # levé au premier refus du fournisseur : les tests restants du lot ne partent pas
+
+
 def _check(row) -> dict:
     kind, sid, lang = row["type"], row["id"], row["lang"]
+    if _stop.is_set():
+        return {"type": kind, "id": sid, "blocked": True, "skipped": True}
     raw = json.loads(row["raw"])
 
     try:
         url = _url(kind, sid, raw)
     except provider.ProviderError as e:
         if e.status in TEST_BLOCK:
+            _stop.set()
             return {"type": kind, "id": sid, "blocked": True}
         url = None
     except Exception:
@@ -156,6 +162,7 @@ def _check(row) -> dict:
     try:
         langs = _probe(url) if url else None
     except Blocked:
+        _stop.set()
         return {"type": kind, "id": sid, "blocked": True}
     if langs is None:
         fails = row["fail_count"] + 1
@@ -190,11 +197,11 @@ def _candidates(limit: int) -> list:
     with db.session() as conn:
         return conn.execute(
             "SELECT type, id, lang, raw, status, fail_count, probe_lang FROM streams "
-            "WHERE (lang IN ('fr', 'unsure') OR keep = 1) AND ("
+            "WHERE type != 'series' AND (lang IN ('fr', 'unsure') OR keep = 1) AND ("
             "  checked_at IS NULL OR checked_at < ? "
             "  OR (fail_count = 1 AND checked_at < ?)"
             ") "
-            "ORDER BY checked_at IS NOT NULL, COALESCE(checked_at, 0), first_seen DESC "
+            "ORDER BY checked_at IS NOT NULL, type != 'live', lang != 'unsure', COALESCE(checked_at, 0), first_seen DESC "
             "LIMIT ?",
             (cutoff, retry, limit),
         ).fetchall()
@@ -222,13 +229,21 @@ def run(limit: int | None = None) -> dict:
     if not _run_lock.acquire(blocking=False):
         return {"status": "déjà en cours"}
     done = dead = 0
+    _stop.clear()
+    night = time.strftime("%Y%m%d", time.localtime(time.time() - 12 * 3600))  # une « nuit » va de midi à midi
+    count = json.loads(db.get_meta("tests_nuit", "{}") or "{}")
+    already = count.get("n", 0) if count.get("nuit") == night else 0
     try:
         with ThreadPoolExecutor(max_workers=config.TEST_CONNECTIONS) as pool:
             while limit is not None or in_window():
                 if sync.running() or health.tests_paused():  # la synchro passe d'abord ; refus récent = pause
                     log.info("Tests suspendus (synchro en cours ou refus récent du fournisseur)")
                     break
-                size = BATCH if limit is None else min(BATCH, limit - done)
+                left = config.MAX_TESTS_NIGHT - already - done
+                if limit is None and left <= 0:
+                    log.info("Plafond de %d tests atteint pour cette nuit", config.MAX_TESTS_NIGHT)
+                    break
+                size = min(BATCH, left) if limit is None else min(BATCH, limit - done)
                 if size <= 0:
                     break
                 rows = _candidates(size)
@@ -254,6 +269,9 @@ def run(limit: int | None = None) -> dict:
                     break
     finally:
         _run_lock.release()
+        if limit is None and done:
+            with db.session() as conn:
+                db.set_meta(conn, "tests_nuit", json.dumps({"nuit": night, "n": already + done}))
     return {"testés": done, "morts": dead}
 
 
@@ -262,7 +280,7 @@ def stats() -> dict:
         row = conn.execute(
             "SELECT "
             " SUM(checked_at IS NOT NULL) AS testes,"
-            " SUM(lang IN ('fr', 'unsure') AND checked_at IS NULL) AS restants,"
+            " SUM(type != 'series' AND lang IN ('fr', 'unsure') AND checked_at IS NULL) AS restants,"
             " SUM(status = 'dead') AS morts,"
             " SUM(probe_lang = 'fr') AS fr_verifies,"
             " SUM(probe_lang = 'other') AS etrangers_detectes "
