@@ -12,17 +12,8 @@ services:
     labels:
       - com.centurylinklabs.watchtower.enable=true
 
-  # Connecteur du tunnel Cloudflare « moteur » (le même tourne sur le VPS)
-  tunnel:
-    image: cloudflare/cloudflared:latest
-    container_name: moteur-tunnel
-    restart: unless-stopped
-    command: tunnel --no-autoupdate run
-    environment:
-      - TUNNEL_TOKEN=${TUNNEL_TOKEN}
-    # Pas de mise à jour automatique ni de dépendance : le tunnel ne doit jamais être relancé par Watchtower
-
   # Vérifie toutes les 5 min s'il existe une nouvelle image et redémarre le moteur
+  # (met aussi à jour iptv-web, le projet voisin /volume1/Docker/iptv)
   watchtower:
     image: nickfedor/watchtower:latest
     container_name: iptv-maj

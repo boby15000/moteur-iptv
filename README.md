@@ -20,25 +20,23 @@ Seuls deux fichiers sont nécessaires : docker-compose.yml et .env.
 
 Page de réglages (réseau local) : http://192.168.1.171:8097/reglages
 
-## 2. Accès extérieur + secours (Cloudflare)
+## 2. Accès extérieur (Cloudflare)
 
-Deux adresses :
-- moteur-iptv.serveur-nas.stream : celle des applis, servie par le NAS ET le VPS
-- moteur-nas.serveur-nas.stream : NAS uniquement (copie du miroir, réglages à distance)
+Le NAS a un seul tunnel, « Serveur-Nas », commun à toutes ses applis (/volume1/Docker/tunnel).
+Route : moteur-iptv.serveur-nas.stream -> http://192.168.1.171:8097
 
-Étapes (Cloudflare Zero Trust > Networks > Tunnels) :
-1. Tunnel « Nas » existant : ajouter la route moteur-nas.serveur-nas.stream -> http://192.168.1.171:8097
-2. Créer un nouveau tunnel « moteur » (type Cloudflared), copier son jeton dans TUNNEL_TOKEN du .env
-3. Dans ce tunnel, route publique moteur-iptv.serveur-nas.stream -> http://moteur-iptv:8000
-4. Le docker-compose lance le connecteur du tunnel sur le NAS
-
-## 3. Miroir de secours sur le VPS
-
-1. Sur le VPS : docker-compose.vps.yml + le même .env (mêmes identifiants, même TUNNEL_TOKEN)
-2. docker compose -f docker-compose.vps.yml up -d
+## 3. Miroir de secours sur le VPS (non installé)
 
 Le VPS copie le catalogue du NAS toutes les heures. Cloudflare répartit les applis
-entre les deux ; si le NAS tombe, le VPS répond seul.
+entre les deux ; si le NAS tombe, le VPS répond seul. Pour l'installer :
+
+1. Tunnel « Serveur-Nas » : ajouter la route moteur-nas.serveur-nas.stream -> http://192.168.1.171:8097
+   (adresse du NAS uniquement, utilisée par MASTER_URL)
+2. Créer un tunnel dédié « moteur » et copier son jeton dans TUNNEL_TOKEN du .env (NAS et VPS).
+   Ne pas mettre le VPS sur « Serveur-Nas » : il recevrait aussi les demandes des autres applis
+3. Sur le NAS : ajouter à docker-compose.yml le service « tunnel » de docker-compose.vps.yml
+4. Déplacer moteur-iptv.serveur-nas.stream vers ce tunnel -> http://moteur-iptv:8000
+5. Sur le VPS : docker-compose.vps.yml + le même .env, puis docker compose -f docker-compose.vps.yml up -d
 
 ## Dans les applis (TiviMate, IPTVNFO...)
 
