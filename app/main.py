@@ -21,7 +21,7 @@ from fastapi.responses import (
 )
 
 from . import (
-    admin, alerts, cache, checker, config, db, epg, extras, health, mdblist, mirror, provider, refdata, reports,
+    admin, alerts, cache, checker, config, db, epg, extras, health, mdblist, mirror, profiles, provider, refdata, reports,
     settings, sources, sync, tmdb,
 )
 
@@ -149,7 +149,7 @@ def _profile(username: str | None, password: str | None) -> dict | None:
     """Profil principal (identifiants du .env) ou profil secondaire (page de réglages)."""
     if username == config.MOTEUR_USER and password == config.MOTEUR_PASS:
         return {"identifiant": "", "admin": True, "user": username, "pass": password}
-    for p in settings.profiles():
+    for p in profiles.all_profiles():
         if username == p["identifiant"] and password == p["mot_de_passe"]:
             return {"identifiant": p["identifiant"], "admin": False, "user": username, "pass": password}
     return None
@@ -430,6 +430,23 @@ async def stream_short(username: str, password: str, stream_file: str):
     if radio:
         return RedirectResponse(radio, status_code=302)
     return RedirectResponse(await _target("live", stream_file), status_code=302)
+
+
+# ---------------------------------------------------------------- profils partagés avec IPTVNFO
+
+@app.api_route("/api/profils", methods=["GET", "POST"])
+async def shared_profiles(request: Request, username: str = "", password: str = "", envoi: str = ""):
+    """Liste commune des profils (compte principal seulement).
+    L'appli envoie la sienne (paramètre « envoi » en JSON, ou corps d'un POST) : on fusionne et on renvoie le tout."""
+    if not _is_admin(username, password):
+        return JSONResponse({"error": "Accès refusé"}, status_code=401)
+    if config.MODE == "miroir" or (request.method == "GET" and not envoi):
+        return profiles.state()  # le miroir ne modifie rien
+    try:
+        body = json.loads(envoi) if envoi else await request.json()
+    except Exception:
+        return JSONResponse({"error": "JSON attendu"}, status_code=400)
+    return await asyncio.to_thread(profiles.merge, body if isinstance(body, dict) else {})
 
 
 # ---------------------------------------------------------------- signalements des applis

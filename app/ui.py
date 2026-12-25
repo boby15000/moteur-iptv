@@ -252,10 +252,10 @@ if(pgrid){
   newCard.onclick=()=>{const c=document.getElementById('tpl-profile').content.firstElementChild.cloneNode(true);
     pgrid.insertBefore(c,newCard);wireProfile(c);c.querySelector('input').focus()};
   function wireProfile(c){
-    const name=c.querySelector('[name=nom]'),av=c.querySelector('.avatar'),age=c.querySelector('[name=age_max]'),badge=c.querySelector('.badge');
-    const upd=()=>{av.textContent=(name.value||'?').trim().charAt(0).toUpperCase();
+    const name=c.querySelector('[name=nom]'),av=c.querySelector('.avatar'),age=c.querySelector('[name=age_max]'),badge=c.querySelector('.badge'),emo=c.querySelector('[name=avatar]');
+    const upd=()=>{av.textContent=(emo&&emo.value.trim())||(name.value||'?').trim().charAt(0).toUpperCase();
       badge.textContent=age.value?('-'+age.value+' ans'):'Adulte';badge.classList.toggle('kid',!!age.value)};
-    name.oninput=upd;age.onchange=upd;upd();
+    name.oninput=upd;age.onchange=upd;if(emo)emo.oninput=upd;upd();
     const del=c.querySelector('.remove');if(del)del.onclick=()=>{if(confirm('Supprimer ce profil ?')){c.remove()}};
   }
   pgrid.querySelectorAll('.profile:not(.new):not(.main)').forEach(wireProfile);

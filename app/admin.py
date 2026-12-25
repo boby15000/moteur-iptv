@@ -12,7 +12,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import cache, catalog, checker, config, db, epg, extras, health, mdblist, refdata, settings, sources, sync, tmdb
+from . import cache, catalog, checker, config, db, epg, extras, health, mdblist, profiles, refdata, settings, sources, sync, tmdb
 from .ui import CSS, ICONS, JS
 
 log = logging.getLogger("moteur.reglages")
@@ -21,7 +21,7 @@ router = APIRouter()
 COOKIE = "moteur_session"
 SESSION_DAYS = 30
 
-AGES = [("", "Adulte — tout le catalogue"), ("16", "Moins de 16 ans"), ("12", "Moins de 12 ans"), ("10", "Moins de 10 ans")]
+AGES = [("", "Adulte — tout le catalogue"), ("18", "Moins de 18 ans"), ("16", "Moins de 16 ans"), ("12", "Moins de 12 ans"), ("10", "Moins de 10 ans")]
 
 
 # ---------------------------------------------------------------- session (cookie signé)
@@ -321,8 +321,10 @@ def _profile_card(p: dict) -> str:
     )
     return f"""<div class="profile"><div class="head"><div class="avatar"></div>
 <div><b>{E(p.get("nom", "") or "Nouveau profil")}</b></div><span class="badge"></span></div>
-<div class="fields">
-<div><label class="f">Prénom</label><input type="text" name="nom" value="{E(p.get("nom", ""))}" placeholder="Ex. Maëva"></div>
+<div class="fields"><input type="hidden" name="pid" value="{E(p.get("id", ""))}">
+<div class="row"><div style="flex:3"><label class="f">Prénom</label><input type="text" name="nom" value="{E(p.get("nom", ""))}" placeholder="Ex. Maëva"></div>
+<div style="flex:1"><label class="f">Avatar</label><input type="text" name="avatar" value="{E(p.get("avatar", ""))}" placeholder="🙂" maxlength="8"></div></div>
+<p class="hint" style="margin:0">Identifiant et mot de passe : seulement pour une autre appli IPTV (laisse vide, ils se créent tout seuls).</p>
 <div class="row"><div><label class="f">Identifiant</label><input type="text" name="identifiant" value="{E(p.get("identifiant", ""))}" autocapitalize="off"></div>
 <div><label class="f">Mot de passe</label><div class="pw"><input type="password" name="mot_de_passe" value="{E(p.get("mot_de_passe", ""))}"><button type="button" title="Afficher">{ICONS["eye"]}</button></div></div></div>
 <div><label class="f">Ce qu'il peut voir</label><select name="age_max">{opts}</select></div>
@@ -330,17 +332,22 @@ def _profile_card(p: dict) -> str:
 
 
 def _tab_profiles(disabled: str) -> str:
-    cards = "".join(_profile_card(p) for p in settings.profiles())
+    cards = "".join(_profile_card(p) for p in profiles.all_profiles())
+    main = settings.get("profil_principal") or {}
+    main_nom, main_av = main.get("nom") or config.MOTEUR_USER, main.get("avatar") or ""
     kids = ", ".join(settings.DEFAULT_KIDS_GROUPS)
     return f"""
 <h1>Profils</h1><p class="sub">Un accès par personne. Les profils enfants ne voient que ce qui est de leur âge.</p>
 <form method="post" action="/reglages/profils"><div class="profiles">
-<div class="profile main"><div class="head"><div class="avatar">{E(config.MOTEUR_USER[:1].upper())}</div>
-<div><b>{E(config.MOTEUR_USER)}</b><div class="hint" style="margin:0">Profil principal</div></div><span class="badge">Tout</span></div>
+<div class="profile main"><div class="head"><div class="avatar">{E(main_av or main_nom[:1].upper())}</div>
+<div><b>{E(main_nom)}</b><div class="hint" style="margin:0">Profil principal</div></div><span class="badge">Tout</span></div>
+<div class="row"><div style="flex:3"><label class="f">Prénom</label><input type="text" name="principal_nom" value="{E(main_nom)}"></div>
+<div style="flex:1"><label class="f">Avatar</label><input type="text" name="principal_avatar" value="{E(main_av)}" placeholder="🧔" maxlength="8"></div></div>
 <p class="hint" style="margin:0">Accès complet et à cette page. Identifiants définis dans le fichier .env.</p></div>
 {cards}
 <div class="profile new">{ICONS["plus"]}<span>Ajouter un profil</span></div></div>
 <p class="hint">Un profil enfant voit seulement les chaînes {E(kids)}, et les films/séries classés pour son âge (ou en animation / familial si l'âge est inconnu).</p>
+<p class="hint">Les profils sont partagés avec IPTVNFO : ce que tu changes ici apparaît dans l'appli, et l'inverse.</p>
 <div class="savebar"><button class="btn"{disabled}>{ICONS["check"]}Enregistrer les profils</button></div></form>
 <template id="tpl-profile">{_profile_card({})}</template>"""
 
@@ -699,22 +706,36 @@ async def save_words(request: Request):
 @router.post("/reglages/profils", dependencies=[Depends(_admin), Depends(_writable)])
 async def save_profiles(request: Request):
     form = await request.form()
-    names, ids = form.getlist("nom"), form.getlist("identifiant")
-    pwds, ages = form.getlist("mot_de_passe"), form.getlist("age_max")
-    remove = {int(i) for i in form.getlist("supprimer")}
-    profiles, seen = [], {config.MOTEUR_USER}
-    for i, (n, u, pw, age) in enumerate(zip(names, ids, pwds, ages)):
-        u = u.strip()
-        if i in remove or not u or not pw.strip() or u in seen:
+    now = int(time.time() * 1000)
+    old = {p["id"]: p for p in profiles.all_profiles()}
+    pids, names, avatars = form.getlist("pid"), form.getlist("nom"), form.getlist("avatar")
+    ids, pwds, ages = form.getlist("identifiant"), form.getlist("mot_de_passe"), form.getlist("age_max")
+    out, seen = [], {config.MOTEUR_USER}
+    for pid, n, av, u, pw, age in zip(pids, names, avatars, ids, pwds, ages):
+        n, u, pw = n.strip(), u.strip(), pw.strip()
+        if not (n or u):
             continue
+        if not u or not pw or u in seen:  # identifiants créés tout seuls
+            u2, pw2 = profiles.credentials(n, seen)
+            u, pw = (u if u and u not in seen else u2), (pw or pw2)
         seen.add(u)
-        profiles.append({
-            "nom": n.strip() or u, "identifiant": u, "mot_de_passe": pw.strip(),
-            "age_max": int(age) if age.isdigit() else None,
-        })
-    settings.put("profils", profiles)
+        p = {"id": pid or secrets.token_hex(6), "nom": n or u, "avatar": av.strip()[:8], "identifiant": u,
+             "mot_de_passe": pw, "age_max": int(age) if age.isdigit() else None}
+        before = old.get(p["id"], {})
+        same = all(before.get(k) == p[k] for k in ("nom", "avatar", "age_max")) and before
+        p["maj"] = before.get("maj", now) if same else now
+        out.append(p)
+    tomb = dict(settings.get("profils_supprimes", {}) or {})
+    for pid in set(old) - {p["id"] for p in out}:  # supprimés : l'appli les supprimera aussi
+        tomb[pid] = now
+    settings.put("profils", out)
+    settings.put("profils_supprimes", tomb)
+    main = dict(settings.get("profil_principal") or {})
+    mn, ma = str(form.get("principal_nom", "")).strip()[:30], str(form.get("principal_avatar", "")).strip()[:8]
+    if (mn, ma) != (main.get("nom", config.MOTEUR_USER), main.get("avatar", "")):
+        settings.put("profil_principal", {"nom": mn or config.MOTEUR_USER, "avatar": ma, "maj": now})
     await asyncio.to_thread(cache.rebuild)
-    return _back(f"{len(profiles)} profil(s) enregistré(s).", "profils")
+    return _back(f"{len(out)} profil(s) enregistré(s).", "profils")
 
 
 @router.post("/reglages/reactiver", dependencies=[Depends(_admin), Depends(_writable)])
