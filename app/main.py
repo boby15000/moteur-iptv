@@ -22,7 +22,7 @@ from fastapi.responses import (
 
 from . import (
     admin, alerts, cache, checker, config, db, epg, extras, health, mdblist, mirror, profiles, provider, refdata, reports,
-    settings, sources, sync, tmdb,
+    settings, sources, stremio, sync, tmdb,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -136,6 +136,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="moteur-iptv", lifespan=lifespan, docs_url=None, redoc_url=None)
 app.include_router(admin.router)
+stremio.auth = lambda u, p: _profile(u, p)  # _profile est défini plus bas
+app.include_router(stremio.router)
 
 
 @app.get("/", include_in_schema=False)

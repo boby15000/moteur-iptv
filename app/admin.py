@@ -12,7 +12,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import cache, catalog, checker, config, db, epg, extras, health, mdblist, profiles, refdata, settings, sources, sync, tmdb
+from . import cache, catalog, checker, config, db, epg, extras, health, mdblist, profiles, refdata, settings, sources, stremio, sync, tmdb
 from .ui import CSS, ICONS, JS
 
 log = logging.getLogger("moteur.reglages")
@@ -349,7 +349,21 @@ def _tab_profiles(disabled: str) -> str:
 <p class="hint">Un profil enfant voit seulement les chaînes {E(kids)}, et les films/séries classés pour son âge (ou en animation / familial si l'âge est inconnu).</p>
 <p class="hint">Les profils sont partagés avec IPTVNFO : ce que tu changes ici apparaît dans l'appli, et l'inverse.</p>
 <div class="savebar"><button class="btn"{disabled}>{ICONS["check"]}Enregistrer les profils</button></div></form>
-<template id="tpl-profile">{_profile_card({})}</template>"""
+<template id="tpl-profile">{_profile_card({})}</template>
+{_nuvio_card()}"""
+
+
+def _nuvio_card() -> str:
+    rows = [(settings.get("profil_principal", {}).get("nom") or config.MOTEUR_USER, config.MOTEUR_USER, config.MOTEUR_PASS)]
+    rows += [(p.get("nom") or p["identifiant"], p["identifiant"], p["mot_de_passe"]) for p in profiles.all_profiles()]
+    lines = "".join(
+        f'<div style="margin:10px 0"><label class="f">{E(n)}</label>'
+        f'<input type="text" readonly value="{E(stremio.url_for(u, pw))}" onclick="this.select()"></div>'
+        for n, u, pw in rows)
+    return f"""<div class="card"><h2>Addon Nuvio / Stremio (chaînes seulement)</h2>
+<p class="hint">Dans Nuvio : Addons → ajouter un addon → colle l'adresse du profil. Tu obtiens toutes les chaînes du direct,
+rangées par groupe, avec logos et le programme en cours ; ni films, ni séries. Un profil enfant ne voit que ses chaînes.
+Garde ces adresses pour toi : elles contiennent le mot de passe du profil.</p>{lines}</div>"""
 
 
 KIND_LABEL = {"live": "Chaîne", "vod": "Film", "series": "Série"}
