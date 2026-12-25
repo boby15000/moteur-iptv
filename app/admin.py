@@ -12,7 +12,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import cache, catalog, checker, config, db, epg, extras, health, mdblist, refdata, settings, sync, tmdb
+from . import cache, catalog, checker, config, db, epg, extras, health, mdblist, refdata, settings, sources, sync, tmdb
 from .ui import CSS, ICONS, JS
 
 log = logging.getLogger("moteur.reglages")
@@ -152,6 +152,30 @@ def _changelog_html() -> str:
             f'<div style="margin-top:12px">{days}</div></details></div>')
 
 
+def _compare_card() -> str:
+    rows = sources.compare()
+    if not rows:
+        return ""
+    best = max(rows, key=lambda o: (not o["expire"], o["films"] + o["series"] + o["chaines"] + o["exclusifs"]))
+    lines = [("Chaînes", "chaines"), ("Films", "films"), ("Séries", "series"), ("Chaînes avec replay", "replay"),
+             ("En 4K / FHD", "hd"), ("Rien que chez lui", "exclusifs"), ("Vidéos en panne", "pannes"),
+             ("Connexions simultanées", "connexions"), ("Fin de l'abonnement", "fin")]
+    head = "".join(f'<th style="text-align:right;padding:6px 8px">{E(o["nom"])}'
+                   + (" ⭐" if o is best else "") + "</th>" for o in rows)
+    body = "".join(
+        f'<tr><td style="padding:6px 0;color:var(--muted)">{E(label)}</td>'
+        + "".join(f'<td style="text-align:right;padding:6px 8px">{E(str(o[key]))}</td>' for o in rows) + "</tr>"
+        for label, key in lines)
+    state = "".join(f'<tr><td style="padding:6px 0;color:var(--muted)">État</td>'
+                    + "".join('<td style="text-align:right;padding:6px 8px">'
+                              + ("⛔ expiré" if o["expire"] else "⚠️ bloqué" if o["bloque"] else "✅ actif") + "</td>"
+                              for o in rows) + "</tr>" for _ in [0])
+    return f"""<div class="card"><h2>Comparatif des abonnements</h2>
+  <p class="hint">Contenu gardé en français. ⭐ = celui qui t'apporte le plus. « Rien que chez lui » : ce que tu perdrais sans lui.</p>
+  <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px">
+  <tr><th></th>{head}</tr>{body}{state}</table></div></div>"""
+
+
 def _flux_card(t: dict, pct: int, paused: str) -> str:
     if config.TESTS_NUIT:
         return f"""<div class="card"><h2>Vérification des flux</h2>
@@ -212,6 +236,7 @@ def _tab_home(disabled: str) -> str:
   {_stat("radio", "Radios", len(refdata.radios()), "françaises, avec logos")}
 </div>
 {_flux_card(t, pct, paused)}
+{_compare_card()}
 <div class="grid">
   {_stat("server", "Connexions", f"{active}/{max_cons}" if max_cons else "—", "utilisées en ce moment")}
   {_stat("star", "Fiches TMDB", tm["trouves"] if tm else "—", f'{tm["introuvables"]} introuvables' if tm else "clé TMDB absente")}
@@ -438,6 +463,35 @@ def _tab_dead(disabled: str) -> str:
 <div class="card">{body}</div>"""
 
 
+def _others_card(disabled: str) -> str:
+    if not config.provider_ready():
+        return ""
+    subs = settings.get("abonnements", []) or []
+    items = ""
+    for a in subs:
+        info = sources.user_info(int(a["n"]))
+        fin = sources._date(info.get("exp_date")) if info else "pas encore vérifié"
+        etat = "⛔ expiré" if sources.expired(int(a["n"])) else "⚠️ bloqué" if sources.blocked(int(a["n"])) else "✅"
+        items += f"""<form method="post" action="/reglages/abonnements/retirer" class="row" style="align-items:center;margin:8px 0">
+  <div style="flex:1"><b>{E(a.get("nom") or "")}</b> <span class="hint">· fin : {E(fin)} · {etat}</span></div>
+  <input type="hidden" name="n" value="{int(a["n"])}">
+  <button class="btn ghost" onclick="return confirm('Retirer cet abonnement ?')"{disabled}>{ICONS["x"]}Retirer</button></form>"""
+    return f"""<div class="card"><h2>Autres abonnements</h2>
+<p class="hint">Ajoute un autre abonnement Xtream : son contenu est fusionné avec le principal (sans doublons),
+et chacun sert de secours à l'autre. Un abonnement expiré est mis de côté tout seul, et revient s'il est renouvelé.</p>
+<form method="post" action="/reglages/abonnements/nom" class="row" style="align-items:end;margin:10px 0">
+  <div style="flex:1"><label class="f">Nom de l'abonnement principal</label>
+  <input type="text" name="nom" value="{E(settings.get("nom_principal") or "Principal")}"{disabled}></div>
+  <button class="btn ghost"{disabled}>{ICONS["check"]}Renommer</button></form>
+{items}
+<form method="post" action="/reglages/abonnements/ajouter" style="display:grid;gap:12px;margin-top:14px">
+<div><label class="f">Nom (pour t'y retrouver)</label><input type="text" name="nom" placeholder="ex. Abonnement 2"{disabled}></div>
+<div><label class="f">Lien ou adresse du serveur</label><input type="text" name="url" placeholder="http://abc.tv:8080 ou lien complet" autocapitalize="off"{disabled}></div>
+<div class="row"><div><label class="f">Identifiant</label><input type="text" name="identifiant" autocapitalize="off"{disabled}></div>
+<div><label class="f">Mot de passe</label><input type="password" name="mot_de_passe"{disabled}></div></div>
+<div class="savebar"><button class="btn"{disabled}>{ICONS["plus"]}Ajouter et synchroniser</button></div></form></div>"""
+
+
 def _tab_provider(disabled: str) -> str:
     info = json.loads(db.get_meta("user_info", "{}") or "{}") if config.provider_ready() else {}
     exp = info.get("exp_date")
@@ -465,6 +519,7 @@ def _tab_provider(disabled: str) -> str:
 <div id="ftest" class="hint" style="margin:14px 0 0"></div>{known}
 <div class="savebar" style="margin-top:16px"><button type="button" class="btn ghost" id="btest"{disabled}>{ICONS["check"]}Tester la connexion</button>
 <button class="btn"{disabled}>{ICONS["sync"]}Enregistrer et synchroniser</button></div></div></form>
+{_others_card(disabled)}
 {_keys_card(disabled)}
 {_backups_card(disabled)}
 <script>
@@ -792,6 +847,61 @@ async def save_provider(request: Request):
         tmdb.run()
     await _background(full)
     return _back("Codes enregistrés. Synchronisation en cours : le catalogue arrive dans quelques minutes.", "accueil")
+
+
+# ---------------------------------------------------------------- autres abonnements
+
+@router.post("/reglages/abonnements/ajouter", dependencies=[Depends(_admin), Depends(_writable)])
+async def add_subscription(request: Request):
+    from urllib.parse import parse_qs, urlparse
+    form = await request.form()
+    url = str(form.get("url", "")).strip()
+    user, pwd = str(form.get("identifiant", "")).strip(), str(form.get("mot_de_passe", "")).strip()
+    if "username=" in url:  # lien complet collé : on en tire les codes
+        u = urlparse(url)
+        q = parse_qs(u.query)
+        user = user or (q.get("username") or [""])[0]
+        pwd = pwd or (q.get("password") or [""])[0]
+        url = f"{u.scheme}://{u.netloc}"
+    url = url.rstrip("/")
+    ok, msg, _ = await _check_provider(url, user, pwd)
+    if not ok:
+        return _back(f"Non ajouté : {msg}", "fournisseur")
+    subs = settings.get("abonnements", []) or []
+    if any(a["url"] == url and a["identifiant"] == user for a in subs) or (url == config.PROVIDER_URL and user == config.PROVIDER_USER):
+        return _back("Cet abonnement est déjà enregistré.", "fournisseur")
+    n = max([int(a["n"]) for a in subs] + [0]) + 1
+    subs.append({"n": n, "nom": str(form.get("nom", "")).strip() or f"Abonnement {n + 1}",
+                 "url": url, "identifiant": user, "mot_de_passe": pwd})
+    settings.put("abonnements", subs)
+
+    def full():
+        sync.run()
+        epg.build()
+        tmdb.run()
+    await _background(full)
+    return _back("Abonnement ajouté. Synchronisation en cours : son contenu arrive dans quelques minutes.", "fournisseur")
+
+
+@router.post("/reglages/abonnements/retirer", dependencies=[Depends(_admin), Depends(_writable)])
+async def remove_subscription(request: Request):
+    n = int((await request.form()).get("n", 0) or 0)
+    subs = settings.get("abonnements", []) or []
+    if n <= 0 or not any(int(a["n"]) == n for a in subs):
+        return _back("Abonnement introuvable.", "fournisseur")
+    settings.put("abonnements", [a for a in subs if int(a["n"]) != n])
+    with db.session() as conn:
+        conn.execute("DELETE FROM streams WHERE src = ?", (n,))
+        conn.execute("DELETE FROM categories WHERE src = ?", (n,))
+        conn.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"user_info_{n}", f"src_etat_{n}"))
+    await _background(cache.rebuild)
+    return _back("Abonnement retiré.", "fournisseur")
+
+
+@router.post("/reglages/abonnements/nom", dependencies=[Depends(_admin), Depends(_writable)])
+async def rename_main(request: Request):
+    settings.put("nom_principal", str((await request.form()).get("nom", "")).strip()[:40] or "Principal")
+    return _back("Nom enregistré.", "fournisseur")
 
 
 # ---------------------------------------------------------------- clés des services

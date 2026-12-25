@@ -8,7 +8,7 @@ affiché à la liste des versions à essayer dans l'ordre : {id: [(id, extension
 """
 import json
 
-from . import db, mdblist, refdata, rules, settings, tmdb
+from . import db, mdblist, refdata, rules, settings, sources, tmdb
 
 REPLAY_BASE = 2000      # « Replay · chaîne »
 NEW_ID = "3001"         # Nouveautés
@@ -21,10 +21,12 @@ MIN_GENRE = 5
 
 
 def _rows(conn, kind):
+    off = sources.inactive()  # abonnements expirés : leur contenu passe sur les autres
+    skip = f" AND s.src NOT IN ({','.join(str(int(n)) for n in off)})" if off else ""
     return conn.execute(
-        "SELECT s.id, s.name, s.category_id, s.raw, s.audio, c.name AS cat_name FROM streams s "
+        "SELECT s.id, s.name, s.category_id, s.raw, s.audio, s.src, c.name AS cat_name FROM streams s "
         "LEFT JOIN categories c ON c.type = s.type AND c.id = s.category_id "
-        "WHERE s.type = ? AND s.keep = 1",
+        f"WHERE s.type = ? AND s.keep = 1{skip} ORDER BY s.src",
         (kind,),
     ).fetchall()
 
@@ -87,6 +89,8 @@ def _live(conn) -> tuple[list, list, dict]:
         entries.append((gid, versions[0][1], key, best))
         if len(versions) > 1:
             variants[str(best["stream_id"])] = [(str(v[2]["stream_id"]), "ts") for v in versions]
+            if not best.get("epg_channel_id"):  # guide TV d'une autre version (autre abonnement par ex.)
+                best["epg_channel_id"] = next((v[2]["epg_channel_id"] for v in versions if v[2].get("epg_channel_id")), "")
             # Meilleure version sans replay : on prend le replay d'une autre version de la même chaîne
             if str(best.get("tv_archive") or "0") != "1":
                 arch = next((v[2] for v in versions if str(v[2].get("tv_archive") or "0") == "1"), None)

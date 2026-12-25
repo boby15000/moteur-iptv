@@ -57,6 +57,7 @@ MIGRATIONS = {
     "probe_lang": "TEXT",                  # fr | other | unsure | NULL
     "checked_at": "INTEGER",
     "audio": "TEXT",                       # langues des pistes audio, dans l'ordre (JSON)
+    "src": "INTEGER NOT NULL DEFAULT 0",   # abonnement d'origine (0 = principal)
 }
 
 
@@ -67,6 +68,9 @@ def init() -> None:
         for col, decl in MIGRATIONS.items():
             if col not in cols:
                 conn.execute(f"ALTER TABLE streams ADD COLUMN {col} {decl}")
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(categories)")}
+        if "src" not in cols:
+            conn.execute("ALTER TABLE categories ADD COLUMN src INTEGER NOT NULL DEFAULT 0")
 
 
 def recompute(conn: sqlite3.Connection, kind: str) -> None:

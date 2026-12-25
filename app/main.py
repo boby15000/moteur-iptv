@@ -22,7 +22,7 @@ from fastapi.responses import (
 
 from . import (
     admin, alerts, cache, checker, config, db, epg, extras, health, mdblist, mirror, provider, refdata, reports,
-    settings, sync, tmdb,
+    settings, sources, sync, tmdb,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -84,7 +84,8 @@ async def _safe_sync():
 async def _check_scheduler():
     """Toutes les 10 min : état du fournisseur, sauvegarde du jour, rapport du lundi, tests de nuit."""
     while True:
-        for name, fn in (("État du fournisseur", health.poll), ("Sauvegarde", extras.daily_backup),
+        for name, fn in (("État du fournisseur", health.poll), ("Autres abonnements", sources.poll_extras),
+                         ("Sauvegarde", extras.daily_backup),
                          ("Rapport", extras.weekly_report)):
             try:
                 await asyncio.to_thread(fn)
@@ -206,6 +207,21 @@ def _gzip_ok(request: Request) -> bool:
     return "gzip" in request.headers.get("accept-encoding", "")
 
 
+def _renumber(src: int, resp) -> None:
+    """Fiche d'un abonnement supplémentaire : ses numéros (film, épisodes) passent en numéros du moteur."""
+    if not isinstance(resp, dict):
+        return
+    md = resp.get("movie_data")
+    if isinstance(md, dict) and md.get("stream_id") is not None:
+        md["stream_id"] = provider.gidv(src, md["stream_id"])
+    eps = resp.get("episodes")
+    seasons = eps.values() if isinstance(eps, dict) else eps if isinstance(eps, list) else []
+    for season in seasons:
+        for ep in season or []:
+            if isinstance(ep, dict) and ep.get("id") is not None:
+                ep["id"] = provider.gidv(src, ep["id"])
+
+
 @app.api_route("/player_api.php", methods=["GET", "POST"])
 async def player_api(request: Request):
     p = dict(request.query_params)
@@ -232,18 +248,25 @@ async def player_api(request: Request):
         return Response(raw, media_type="application/json")
 
     if action in PASSTHROUGH:
-        b = health.blocked()
-        if b and not b.get("action"):  # accès bloqué : inutile d'insister (ça prolonge le blocage)
-            return JSONResponse({"error": "Fournisseur momentanément bloqué"}, status_code=503)
         extra = {k: v for k, v in p.items() if k not in ("username", "password", "action")}
         if extra.get("stream_id"):
             extra["stream_id"] = cache.archive_id(str(extra["stream_id"]))
+        # numéro vu par les applis -> abonnement et numéro chez ce fournisseur
+        src = 0
+        for k in ("vod_id", "series_id", "stream_id"):
+            if extra.get(k):
+                src, extra[k] = provider.split(extra[k])
+        b = health.blocked()
+        if not src and b and not b.get("action"):  # accès bloqué : inutile d'insister (ça prolonge le blocage)
+            return JSONResponse({"error": "Fournisseur momentanément bloqué"}, status_code=503)
         try:
-            resp = await provider.aget(action, **extra)
+            resp = await provider.aget(action, src=src, **extra)
         except httpx.HTTPStatusError as e:
             if e.response.status_code in health.BLOCK_CODES:
                 health.record("fiches", e.response.status_code)
             return JSONResponse({"error": f"Fournisseur : HTTP {e.response.status_code}"}, status_code=502)
+        if src:
+            _renumber(src, resp)
         if action == "get_vod_info" and p.get("vod_id"):
             reports.harvest("vod", str(p["vod_id"]), resp)
             return tmdb.enrich_vod_info(p["vod_id"], resp)
@@ -310,7 +333,7 @@ def _radio(stream_file: str) -> str | None:
         sid = int(stream_file.split(".")[0])
     except ValueError:
         return None
-    return refdata.radio_url(sid) if sid >= refdata.RADIO_BASE else None
+    return refdata.radio_url(sid) if refdata.RADIO_BASE <= sid < provider.BASE else None
 
 
 async def _responds(client: httpx.AsyncClient, url: str, kind: str) -> bool:
@@ -337,6 +360,9 @@ async def _target(kind: str, stream_file: str) -> str:
     versions = cache.variants(kind, sid) if kind in ("live", "movie") else []
     if not versions:
         return provider.stream_url(kind, stream_file)
+    if len({provider.split(v[0])[0] for v in versions}) > 1:  # plusieurs abonnements : ceux qui bloquent en dernier
+        bad = {n for n in {provider.split(v[0])[0] for v in versions} if sources.blocked(n)} | sources.inactive()
+        versions = sorted(versions, key=lambda v: provider.split(v[0])[0] in bad)
 
     def url(v):  # en direct on garde l'extension demandée par l'appli (ts / m3u8)
         return provider.stream_url(kind, f"{v[0]}.{ext or v[1]}" if kind == "live" else f"{v[0]}.{v[1]}")
@@ -358,15 +384,16 @@ async def timeshift(username: str, password: str, duration: str, start: str, str
     """Replay (catch-up) : redirigé tel quel vers le fournisseur."""
     if not _profile(username, password):
         return PlainTextResponse("Accès refusé", status_code=401)
-    return RedirectResponse(
-        f"{config.PROVIDER_URL}/timeshift/{config.PROVIDER_USER}/{config.PROVIDER_PASS}/{duration}/{start}/{_arch_file(stream_file)}",
-        status_code=302,
-    )
+    n, f = _arch_file(stream_file)
+    url, user, pwd = provider.base_url(n)
+    return RedirectResponse(f"{url}/timeshift/{user}/{pwd}/{duration}/{start}/{f}", status_code=302)
 
 
-def _arch_file(stream_file: str) -> str:
+def _arch_file(stream_file: str) -> tuple[int, str]:
+    """(abonnement, fichier chez ce fournisseur) de la version de la chaîne qui a le replay."""
     sid, dot, ext = stream_file.partition(".")
-    return cache.archive_id(sid) + dot + ext
+    n, raw = provider.split(cache.archive_id(sid))
+    return n, raw + dot + ext
 
 
 @app.get("/streaming/timeshift.php")
@@ -374,10 +401,12 @@ async def timeshift_php(request: Request):
     p = dict(request.query_params)
     if not _profile(p.get("username"), p.get("password")):
         return PlainTextResponse("Accès refusé", status_code=401)
-    p.update({"username": config.PROVIDER_USER, "password": config.PROVIDER_PASS})
+    n = 0
     if p.get("stream"):
-        p["stream"] = _arch_file(p["stream"])
-    return RedirectResponse(f"{config.PROVIDER_URL}/streaming/timeshift.php?{urlencode(p)}", status_code=302)
+        n, p["stream"] = _arch_file(p["stream"])
+    url, user, pwd = provider.base_url(n)
+    p.update({"username": user, "password": pwd})
+    return RedirectResponse(f"{url}/streaming/timeshift.php?{urlencode(p)}", status_code=302)
 
 
 @app.get("/{kind}/{username}/{password}/{stream_file}")

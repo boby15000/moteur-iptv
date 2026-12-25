@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
-from . import cache, config, health, provider
+from . import cache, config, health, provider, sources
 
 log = logging.getLogger("moteur.epg")
 
@@ -52,68 +52,87 @@ def build() -> dict:
     if not wanted:
         return {"status": "aucune chaîne avec guide"}
 
-    url = f"{config.PROVIDER_URL}/xmltv.php"
-    params = {"username": config.PROVIDER_USER, "password": config.PROVIDER_PASS}
     now = dt.datetime.now(dt.timezone.utc)
     start_min = now - dt.timedelta(hours=12)
     start_max = now + dt.timedelta(days=config.EPG_DAYS)
     past_min = {cid: now - dt.timedelta(days=d) for cid, d in archive.items()}
 
+    # Guide de chaque abonnement (le principal d'abord) ; une chaîne prend le guide du premier qui l'a
     workdir = os.path.dirname(path())
-    with tempfile.NamedTemporaryFile(dir=workdir, suffix=".xml", delete=False) as src:
-        with httpx.stream("GET", url, params=params, timeout=600, follow_redirects=True) as r:
-            r.raise_for_status()
-            for chunk in r.iter_bytes():
-                src.write(chunk)
-        src_path = src.name
+    files = []
+    for source in provider.sources():
+        try:
+            with tempfile.NamedTemporaryFile(dir=workdir, suffix=".xml", delete=False) as tmp:
+                files.append(tmp.name)
+                with httpx.stream("GET", f"{source['url']}/xmltv.php",
+                                  params={"username": source["user"], "password": source["pwd"]},
+                                  timeout=600, follow_redirects=True) as r:
+                    r.raise_for_status()
+                    for chunk in r.iter_bytes():
+                        tmp.write(chunk)
+        except Exception as e:
+            files.pop()
+            os.unlink(tmp.name)
+            if not source["n"]:
+                raise
+            log.warning("Guide TV de « %s » indisponible : %s", source["nom"], provider.redact(e))
 
     channels = programmes = 0
     past_seen: dict[str, int] = {}
+    written: set[str] = set()     # chaînes déjà écrites
+    done: set[str] = set()        # chaînes dont un guide précédent avait les programmes
     tmp_out = path() + ".tmp"
     try:
-        with open(src_path, "rb") as f:
-            gz = f.read(2) == b"\x1f\x8b"
-        opener = gzip.open if gz else open
-        with opener(src_path, "rb") as f, gzip.open(tmp_out, "wt", encoding="utf-8") as out:
+        with gzip.open(tmp_out, "wt", encoding="utf-8") as out:
             out.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="moteur-iptv">\n')
-            root = None
-            for event, el in ET.iterparse(f, events=("start", "end")):
-                if event == "start":
-                    if root is None:
-                        root = el
-                    continue
-                if el.tag == "channel":
-                    cid = el.get("id", "")
-                    if cid in wanted:
-                        logo = logos.get(cid)
-                        if logo:
-                            for icon in el.findall("icon"):
-                                el.remove(icon)
-                            ET.SubElement(el, "icon", src=logo)
-                        out.write(ET.tostring(el, encoding="unicode"))
-                        channels += 1
-                    root.clear()
-                elif el.tag == "programme":
-                    cid = el.get("channel", "")
-                    if cid in wanted:
-                        start, stop = _when(el.get("start", "")), _when(el.get("stop", ""))
-                        if start and stop and start <= start_max and stop >= start_min:
-                            out.write(ET.tostring(el, encoding="unicode"))
-                            programmes += 1
-                        elif start and stop and cid in past_min and stop >= past_min[cid] and stop <= now:
-                            # émission passée d'une chaîne avec replay : titre et horaires seulement (guide léger)
-                            light = ET.Element("programme", {k: v for k, v in el.attrib.items()})
-                            for t in el.findall("title")[:1]:
-                                ET.SubElement(light, "title", t.attrib).text = t.text
-                            out.write(ET.tostring(light, encoding="unicode"))
-                            programmes += 1
-                            past_seen[cid] = past_seen.get(cid, 0) + 1
-                    root.clear()
+            for src_path in files:
+                here: set[str] = set()
+                with open(src_path, "rb") as f:
+                    gz = f.read(2) == b"\x1f\x8b"
+                opener = gzip.open if gz else open
+                with opener(src_path, "rb") as f:
+                    root = None
+                    for event, el in ET.iterparse(f, events=("start", "end")):
+                        if event == "start":
+                            if root is None:
+                                root = el
+                            continue
+                        if el.tag == "channel":
+                            cid = el.get("id", "")
+                            if cid in wanted and cid not in written:
+                                logo = logos.get(cid)
+                                if logo:
+                                    for icon in el.findall("icon"):
+                                        el.remove(icon)
+                                    ET.SubElement(el, "icon", src=logo)
+                                out.write(ET.tostring(el, encoding="unicode"))
+                                written.add(cid)
+                                channels += 1
+                            root.clear()
+                        elif el.tag == "programme":
+                            cid = el.get("channel", "")
+                            if cid in wanted and cid not in done:
+                                here.add(cid)
+                                start, stop = _when(el.get("start", "")), _when(el.get("stop", ""))
+                                if start and stop and start <= start_max and stop >= start_min:
+                                    out.write(ET.tostring(el, encoding="unicode"))
+                                    programmes += 1
+                                elif start and stop and cid in past_min and stop >= past_min[cid] and stop <= now:
+                                    # émission passée d'une chaîne avec replay : titre et horaires seulement (guide léger)
+                                    light = ET.Element("programme", {k: v for k, v in el.attrib.items()})
+                                    for t in el.findall("title")[:1]:
+                                        ET.SubElement(light, "title", t.attrib).text = t.text
+                                    out.write(ET.tostring(light, encoding="unicode"))
+                                    programmes += 1
+                                    past_seen[cid] = past_seen.get(cid, 0) + 1
+                            root.clear()
+                done |= here
             programmes += _replay_tables(out, arch_ids, past_seen, past_min, now)
             out.write("</tv>\n")
         os.replace(tmp_out, path())
     finally:
-        os.unlink(src_path)
+        for src_path in files:
+            os.unlink(src_path)
         if os.path.exists(tmp_out):
             os.unlink(tmp_out)
 
@@ -136,18 +155,20 @@ def _replay_tables(out, arch_ids: dict, past_seen: dict, past_min: dict, now: dt
     (une demande par chaîne, une fois par nuit), pour que la recherche dans le replay la trouve."""
     added = asked = 0
     fmt = "%Y%m%d%H%M%S +0000"
+    refused: set[int] = set()  # abonnements qui ont refusé : on ne leur demande plus rien cette nuit
     for cid, sid in arch_ids.items():
         if past_seen.get(cid, 0) >= 5 or asked >= 80:
             continue
-        if health.blocked():
-            break
+        n, raw = provider.split(cache.archive_id(sid))
+        if n in refused or sources.blocked(n):
+            continue
         asked += 1
         try:
-            r = provider.get("get_simple_data_table", timeout=60, retries=False, stream_id=cache.archive_id(sid))
+            r = provider.get("get_simple_data_table", timeout=60, retries=False, src=n, stream_id=raw)
         except provider.ProviderError as e:
             if e.status in health.BLOCK_CODES:
-                log.warning("Replay : fournisseur qui refuse, arrêt (%s)", e)
-                break
+                log.warning("Replay : fournisseur qui refuse, arrêt pour lui (%s)", e)
+                refused.add(n)
             continue
         for ev in (r or {}).get("epg_listings") or []:
             try:
