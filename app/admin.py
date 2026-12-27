@@ -293,6 +293,15 @@ def _tab_rangement(disabled: str) -> str:
             if missing and found else "")
     return f"""
 <h1>Rangement</h1><p class="sub">L'ordre et le contenu de ce que voient tes applis.</p>
+<div class="card"><h2>Qualité des chaînes</h2>
+<p class="hint">Une chaîne existe souvent en plusieurs qualités (4K, Full HD, HD, SD) : tes applis n'en montrent qu'une,
+lancée dans la qualité choisie ici (ou la plus proche). Tu peux en changer pendant la lecture.
+Full HD conseillé : la 4K demande beaucoup de débit et saccade souvent.</p>
+<form method="post" action="/reglages/qualite" class="row" style="align-items:end">
+<div style="flex:1"><label class="f">Qualité par défaut</label><select name="qualite"{disabled}>
+{"".join(f'<option value="{k}"{" selected" if (settings.get("qualite_direct") or "FHD") == k else ""}>{v}</option>'
+         for k, v in (("FHD", "Full HD (conseillé)"), ("4K", "4K"), ("HD", "HD"), ("SD", "SD (petit débit)")))}
+</select></div><button class="btn"{disabled}>{ICONS["check"]}Enregistrer</button></form></div>
 <div class="card"><h2>Rubriques des films et des séries</h2>
 <p class="hint">Change l'ordre avec les flèches, décoche ce que tu ne veux pas voir dans tes applis.</p>
 <form method="post" action="/reglages/rubriques"><div class="row" style="align-items:flex-start">
@@ -885,6 +894,14 @@ async def save_provider(request: Request):
 
 
 # ---------------------------------------------------------------- autres abonnements
+
+@router.post("/reglages/qualite", dependencies=[Depends(_admin), Depends(_writable)])
+async def save_quality(request: Request):
+    q = str((await request.form()).get("qualite", "FHD"))
+    settings.put("qualite_direct", q if q in ("4K", "FHD", "HD", "SD") else "FHD")
+    await asyncio.to_thread(cache.rebuild)
+    return _back("Qualité enregistrée.", "rangement")
+
 
 @router.post("/reglages/abonnements/ajouter", dependencies=[Depends(_admin), Depends(_writable)])
 async def add_subscription(request: Request):

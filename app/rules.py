@@ -9,7 +9,8 @@ from . import config
 
 PREFIX = re.compile(r"^\s*[\[\(|]?\s*[A-Z]{2,3}\s*[\]\)|:\-]+\s*", re.I)
 QUALITY = re.compile(
-    r"\b(UHD|FHD|HD|SD|4K|8K|HEVC|H\.?265|H\.?264|50FPS|60FPS|HDR|RAW|BACKUP|BK|VIP|LQ|HQ)\b|[¹²³⁴ᴴᴰ]+",
+    r"\b(FULL\s?HD|UHD|FHD|HD\+?|SD|4K|8K|2160[PI]|1080[PI]|720[PI]|576[PI]|480[PI]|HEVC|H\.?265|H\.?264|"
+    r"50FPS|60FPS|HDR|RAW|BACKUP|BK|VIP|LQ|HQ|LOW)(?=\W|$)|[¹²³⁴⁸ᴴᴰᶠᵁᴷˢ]+",
     re.I,
 )
 QUALITY_RANK = {"8K": 0, "4K": 1, "UHD": 1, "FHD": 2, "HD": 3, "SD": 4}
@@ -31,6 +32,42 @@ def display_name(name: str) -> str:
     """Nom affiché : préfixe pays retiré, qualité conservée."""
     s = PREFIX.sub("", name or "").strip(" -|:")
     return re.sub(r"\s{2,}", " ", s) or name
+
+
+def quality_label(name: str) -> str:
+    """Qualité lue dans le nom d'une chaîne : « 4K », « FHD », « HD », « SD », ou « » si rien n'est indiqué."""
+    n = name or ""
+    found = set()
+    for m in QUALITY.finditer(n):
+        t = m.group(0).upper().replace(" ", "")
+        if t in ("8K", "4K", "UHD", "2160P", "2160I") or "ᵁ" in t or "⁴" in t or "⁸" in t:
+            found.add("4K")
+        elif t in ("FHD", "FULLHD", "1080P", "1080I") or "ᶠ" in t:
+            found.add("FHD")
+        elif t in ("HD", "HD+", "720P", "720I") or "ᴴ" in t:
+            found.add("HD")
+        elif t in ("SD", "LQ", "LOW", "576P", "576I", "480P", "480I") or "ˢ" in t:
+            found.add("SD")
+    for q in ("4K", "FHD", "HD", "SD"):
+        if q in found:
+            return q
+    return ""
+
+
+LIVE_LABELS = {"4K": "4K", "FHD": "Full HD", "HD": "HD", "SD": "SD", "": "Standard"}
+# Ordre des versions d'une chaîne selon la qualité préférée (la première est jouée par défaut).
+# Full HD par défaut : la 4K demande beaucoup de débit et saccade souvent.
+LIVE_ORDER = {
+    "4K": ["4K", "FHD", "HD", "", "SD"],
+    "FHD": ["FHD", "HD", "", "4K", "SD"],
+    "HD": ["HD", "", "FHD", "SD", "4K"],
+    "SD": ["SD", "HD", "", "FHD", "4K"],
+}
+
+
+def live_rank(label: str, pref: str = "FHD") -> int:
+    order = LIVE_ORDER.get(pref, LIVE_ORDER["FHD"])
+    return order.index(label) if label in order else len(order)
 
 
 def quality(name: str) -> int:

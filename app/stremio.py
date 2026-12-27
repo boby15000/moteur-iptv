@@ -187,15 +187,18 @@ async def stream(user: str, pwd: str, mid: str):
     it, _ = _find(p, mid)
     if not it:
         return _json({"streams": []}, 404)
-    base = f"{config.PUBLIC_URL}/live/{quote(p['user'], safe='')}/{quote(p['pass'], safe='')}/{it['stream_id']}"
+    base = f"{config.PUBLIC_URL}/live/{quote(p['user'], safe='')}/{quote(p['pass'], safe='')}/"
     now, _ = _now_next(it.get("epg_channel_id"))
-    title = it.get("name", "") + (f"\n{now}" if now else "")
-    return _json({"streams": [
-        {"name": "Moteur IPTV", "title": f"{title}\nHLS", "url": f"{base}.m3u8",
-         "behaviorHints": {"notWebReady": True}},
-        {"name": "Moteur IPTV", "title": f"{title}\nTS (si HLS ne marche pas)", "url": f"{base}.ts",
-         "behaviorHints": {"notWebReady": True}},
-    ]})
+    versions = it.get("qualites") or [{"stream_id": it["stream_id"], "qualite": it.get("qualite") or "Standard"}]
+    streams = []
+    # Une ligne par qualité (la qualité par défaut d'abord), en HLS ; puis les mêmes en TS en secours
+    for fmt, note in (("m3u8", ""), ("ts", " · TS (si la ligne HLS ne marche pas)")):
+        for v in versions:
+            label = v["qualite"] + (f" · {v['abonnement']}" if v.get("abonnement") else "")
+            streams.append({"name": f"Moteur IPTV\n{v['qualite']}",
+                            "title": f"{it.get('name', '')} — {label}{note}" + (f"\n{now}" if now else ""),
+                            "url": f"{base}{v['stream_id']}.{fmt}", "behaviorHints": {"notWebReady": True}})
+    return _json({"streams": streams})
 
 
 def url_for(user: str, pwd: str) -> str:

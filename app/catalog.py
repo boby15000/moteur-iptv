@@ -8,7 +8,7 @@ affiché à la liste des versions à essayer dans l'ordre : {id: [(id, extension
 """
 import json
 
-from . import db, mdblist, refdata, rules, settings, sources, tmdb
+from . import db, mdblist, provider, refdata, rules, settings, sources, tmdb
 
 REPLAY_BASE = 2000      # « Replay · chaîne »
 NEW_ID = "3001"         # Nouveautés
@@ -56,6 +56,8 @@ def _live(conn) -> tuple[list, list, dict]:
     order = rules.channel_order()
     radios = refdata.radios()
     clusters: dict[tuple, list] = {}
+    pref = settings.get("qualite_direct") or "FHD"  # qualité jouée par défaut (réglage Rangement)
+    sources_list = provider.sources()
 
     for r in _rows(conn, "live"):
         cat_name = r["cat_name"] or ""
@@ -78,16 +80,32 @@ def _live(conn) -> tuple[list, list, dict]:
         if ref and ref.get("logo"):
             raw["stream_icon"] = ref["logo"]
         raw["category_id"] = rules.GROUP_ID[group]
+        label = rules.quality_label(r["name"])
+        raw["qualite"] = rules.LIVE_LABELS[label]
+        raw["_src"] = r["src"]
         clusters.setdefault((rules.GROUP_ID[group], key), []).append(
-            (rules.quality(r["name"]), tnt if tnt is not None else 999, raw)
+            (rules.live_rank(label, pref), tnt if tnt is not None else 999, raw)
         )
 
+    multi = len({s["n"] for s in sources_list}) > 1
     entries, variants = [], {}
     for (gid, key), versions in clusters.items():
-        versions.sort(key=lambda v: v[0])
+        versions.sort(key=lambda v: v[0])  # tri stable : à qualité égale, l'abonnement principal d'abord
         best = versions[0][2]
         entries.append((gid, versions[0][1], key, best))
+        # Qualités disponibles, dans l'ordre de préférence : les applis proposent de changer (IPTVNFO, Nuvio)
+        noms = {s["n"]: s["nom"] for s in sources_list}
+        qualites = [{"stream_id": v[2]["stream_id"], "qualite": v[2]["qualite"],
+                     **({"abonnement": noms.get(v[2]["_src"], "")} if multi else {})} for v in versions]
+        seen: dict[str, int] = {}
+        for q in qualites:  # même qualité en double : « HD », « HD 2 »
+            seen[q["qualite"]] = seen.get(q["qualite"], 0) + 1
+            if seen[q["qualite"]] > 1:
+                q["qualite"] += f" {seen[q['qualite']]}"
+        for v in versions:
+            v[2].pop("_src", None)
         if len(versions) > 1:
+            best["qualites"] = qualites
             variants[str(best["stream_id"])] = [(str(v[2]["stream_id"]), "ts") for v in versions]
             if not best.get("epg_channel_id"):  # guide TV d'une autre version (autre abonnement par ex.)
                 best["epg_channel_id"] = next((v[2]["epg_channel_id"] for v in versions if v[2].get("epg_channel_id")), "")
