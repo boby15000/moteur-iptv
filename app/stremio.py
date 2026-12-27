@@ -192,6 +192,8 @@ async def stream(user: str, pwd: str, mid: str):
     versions = it.get("qualites") or [{"stream_id": it["stream_id"], "qualite": it.get("qualite") or "Standard"}]
     streams = []
     # Une ligne par qualité (la qualité par défaut d'abord), en HLS ; puis les mêmes en TS en secours
+    order = ["4K", "Full HD", "HD", "Standard", "SD"]  # affichées de la meilleure à la plus légère
+    versions = sorted(versions, key=lambda v: next((k for k, q in enumerate(order) if v["qualite"].startswith(q)), 9))
     for fmt, note in (("m3u8", ""), ("ts", " · TS (si la ligne HLS ne marche pas)")):
         for v in versions:
             label = v["qualite"] + (f" · {v['abonnement']}" if v.get("abonnement") else "")
