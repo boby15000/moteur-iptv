@@ -381,7 +381,7 @@ async def _target(kind: str, stream_file: str) -> str:
     return url(versions[0])
 
 
-@app.get("/timeshift/{username}/{password}/{duration}/{start}/{stream_file}")
+@app.api_route("/timeshift/{username}/{password}/{duration}/{start}/{stream_file}", methods=["GET", "HEAD"])
 async def timeshift(username: str, password: str, duration: str, start: str, stream_file: str):
     """Replay (catch-up) : redirigé tel quel vers le fournisseur."""
     if not _profile(username, password):
@@ -398,7 +398,7 @@ def _arch_file(stream_file: str) -> tuple[int, str]:
     return n, raw + dot + ext
 
 
-@app.get("/streaming/timeshift.php")
+@app.api_route("/streaming/timeshift.php", methods=["GET", "HEAD"])
 async def timeshift_php(request: Request):
     p = dict(request.query_params)
     if not _profile(p.get("username"), p.get("password")):
@@ -411,7 +411,7 @@ async def timeshift_php(request: Request):
     return RedirectResponse(f"{url}/streaming/timeshift.php?{urlencode(p)}", status_code=302)
 
 
-@app.get("/{kind}/{username}/{password}/{stream_file}")
+@app.api_route("/{kind}/{username}/{password}/{stream_file}", methods=["GET", "HEAD"])  # HEAD : certains lecteurs (Nuvio) vérifient le lien avant
 async def stream(kind: str, username: str, password: str, stream_file: str):
     if kind not in ("live", "movie", "series", "timeshift"):
         return PlainTextResponse("Introuvable", status_code=404)
@@ -423,7 +423,7 @@ async def stream(kind: str, username: str, password: str, stream_file: str):
     return RedirectResponse(await _target(kind, stream_file), status_code=302)
 
 
-@app.get("/{username}/{password}/{stream_file}")
+@app.api_route("/{username}/{password}/{stream_file}", methods=["GET", "HEAD"])
 async def stream_short(username: str, password: str, stream_file: str):
     """Forme courte utilisée par certaines applis pour le direct."""
     if not _profile(username, password):
