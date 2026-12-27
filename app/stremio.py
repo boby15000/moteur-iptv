@@ -89,9 +89,9 @@ def _now_next(epg_id: str) -> tuple[str, str]:
 
 # ---------------------------------------------------------------- addon
 
-def _poster_url(it: dict) -> str:
+def _poster_url(it: dict, kind: str = "affiche") -> str:
     v = hashlib.sha1(f"{it.get('stream_icon')}|{it.get('name')}|{POSTER_V}".encode()).hexdigest()[:8]
-    return f"{config.PUBLIC_URL}/stremio/affiche/{it['stream_id']}.png?v={v}"
+    return f"{config.PUBLIC_URL}/stremio/{kind}/{it['stream_id']}.png?v={v}"
 
 
 def _meta(it: dict, cat_name: str, full: bool = False) -> dict:
@@ -101,16 +101,15 @@ def _meta(it: dict, cat_name: str, full: bool = False) -> dict:
     if full:
         now, nxt = _now_next(it.get("epg_channel_id"))
         m["description"] = "\n".join(x for x in (now, nxt) if x) or cat_name
-        m["background"] = poster
-        if it.get("stream_icon"):
-            m["logo"] = it["stream_icon"]
+        # Fond d'écran de la fiche : grand format, logo petit et centré, pour rester entier
+        # quand Nuvio le recadre (portrait comme paysage). Pas de « logo » en plus : il ferait doublon.
+        m["background"] = _poster_url(it, "fond")
     return m
 
 
 # ---------------------------------------------------------------- affiches : logo centré sur un fond propre
 
 POSTER_V = 1
-W, H = 640, 360
 _dir = os.path.join(os.path.dirname(config.DB_PATH) or ".", "affiches")
 
 
@@ -127,8 +126,14 @@ def _fetch_logo(url: str):
         return None
 
 
-def _render(it: dict) -> bytes:
+# Formats : affiche des listes (paysage), et fond d'écran de la fiche (logo dans la zone visible
+# même recadrée en portrait : au centre, un peu au-dessus du milieu, à l'abri du texte en bas)
+FORMATS = {"affiche": (640, 360, 0.62, 0.56, 0.5), "fond": (1920, 1080, 0.17, 0.2, 0.4)}
+
+
+def _render(it: dict, fmt: str = "affiche") -> bytes:
     from PIL import Image, ImageDraw, ImageFont
+    W, H, fw, fh, fy = FORMATS[fmt]
     logo = _fetch_logo(it["stream_icon"]) if it.get("stream_icon") else None
     if logo:
         bbox = logo.getbbox()  # retire les bords vides
@@ -141,6 +146,9 @@ def _render(it: dict) -> bytes:
         light = lum < 0.35 and not opaque
     else:
         light = False
+    panel = light and fmt == "fond"  # fond d'écran : toujours sombre, logo sombre posé sur un cadre clair
+    if panel:
+        light = False
     top, bottom = ((236, 240, 245), (206, 213, 224)) if light else ((38, 48, 66), (16, 21, 30))
     bg = Image.new("RGB", (W, H))
     d = ImageDraw.Draw(bg)
@@ -148,33 +156,44 @@ def _render(it: dict) -> bytes:
         t = y / (H - 1)
         d.line([(0, y), (W, y)], fill=tuple(int(a + (b - a) * t) for a, b in zip(top, bottom)))
     if logo:
-        box_w, box_h = int(W * 0.62), int(H * 0.56)
+        box_w, box_h = int(W * fw), int(H * fh)
         scale = min(box_w / logo.width, box_h / logo.height)
         logo = logo.resize((max(1, int(logo.width * scale)), max(1, int(logo.height * scale))), Image.LANCZOS)
-        bg.paste(logo, ((W - logo.width) // 2, (H - logo.height) // 2), logo)
+        if panel:
+            x0, y0, pad = (W - logo.width) // 2, int(H * fy - logo.height / 2), int(H * 0.035)
+            d.rounded_rectangle((x0 - pad, y0 - pad, x0 + logo.width + pad, y0 + logo.height + pad),
+                                radius=pad, fill=(232, 236, 242))
+        bg.paste(logo, ((W - logo.width) // 2, int(H * fy - logo.height / 2)), logo)
     else:  # pas de logo : le nom en grand
         name = it.get("name", "")
-        size = 64 if len(name) < 12 else 46 if len(name) < 20 else 34
+        k = W / 640 * (0.45 if fmt == "fond" else 1)
+        size = int((64 if len(name) < 12 else 46 if len(name) < 20 else 34) * k)
         font = ImageFont.load_default(size=size)
         tw = d.textlength(name, font=font)
-        d.text(((W - tw) / 2, H / 2 - size / 2 - 6), name, font=font, fill=(235, 240, 248))
+        d.text(((W - tw) / 2, H * fy - size / 2 - 6), name, font=font, fill=(235, 240, 248))
     out = io.BytesIO()
     bg.save(out, "PNG")
     return out.getvalue()
 
 
+@router.get("/stremio/fond/{sid}.png")
+async def background(sid: str):
+    return await poster(sid, "fond")
+
+
 @router.get("/stremio/affiche/{sid}.png")
-async def poster(sid: str):
+async def poster(sid: str, fmt: str = "affiche"):
     import asyncio
     _, items = cache.structured("live", "")
     it = next((x for x in items if str(x.get("stream_id")) == sid), None)
     if not it:
         return Response(status_code=404)
     os.makedirs(_dir, exist_ok=True)
-    key = hashlib.sha1(f"{it.get('stream_icon')}|{it.get('name')}|{POSTER_V}".encode()).hexdigest()
+    fmt = fmt if fmt in FORMATS else "affiche"
+    key = hashlib.sha1(f"{it.get('stream_icon')}|{it.get('name')}|{POSTER_V}|{fmt}".encode()).hexdigest()
     path = os.path.join(_dir, key + ".png")
     if not os.path.exists(path):
-        data = await asyncio.to_thread(_render, it)
+        data = await asyncio.to_thread(_render, it, fmt)
         with open(path + ".tmp", "wb") as f:
             f.write(data)
         os.replace(path + ".tmp", path)
