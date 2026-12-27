@@ -280,14 +280,18 @@ async def stream(user: str, pwd: str, mid: str):
     versions = it.get("qualites") or [{"stream_id": it["stream_id"], "qualite": it.get("qualite") or "Standard"}]
     streams = []
     # Une ligne par qualité (la qualité par défaut d'abord), en HLS ; puis les mêmes en TS en secours
+    from . import provider
     order = ["4K", "Full HD", "HD", "Standard", "SD"]  # affichées de la meilleure à la plus légère
     versions = sorted(versions, key=lambda v: next((k for k, q in enumerate(order) if v["qualite"].startswith(q)), 9))
-    for fmt, note in (("m3u8", ""), ("ts", " · TS (si la ligne HLS ne marche pas)")):
+    # Lien direct du fournisseur d'abord : le lecteur de Nuvio refuse souvent de passer d'une adresse
+    # https (le moteur) à une adresse http (le fournisseur). Le lien par le moteur reste en secours.
+    for fmt, note, direct in (("m3u8", "", True), ("ts", " · TS", True), ("m3u8", " · par le moteur", False)):
         for v in versions:
             label = v["qualite"] + (f" · {v['abonnement']}" if v.get("abonnement") else "")
+            url = provider.stream_url("live", f"{v['stream_id']}.{fmt}") if direct else f"{base}{v['stream_id']}.{fmt}"
             streams.append({"name": f"Moteur IPTV\n{v['qualite']}",
                             "title": f"{it.get('name', '')} — {label}{note}" + (f"\n{now}" if now else ""),
-                            "url": f"{base}{v['stream_id']}.{fmt}", "behaviorHints": {"notWebReady": True}})
+                            "url": url, "behaviorHints": {"notWebReady": True}})
     return _json({"streams": streams})
 
 

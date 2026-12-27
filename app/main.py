@@ -411,12 +411,22 @@ async def timeshift_php(request: Request):
     return RedirectResponse(f"{url}/streaming/timeshift.php?{urlencode(p)}", status_code=302)
 
 
+def _head(stream_file: str) -> Response:
+    """Vérification du lien (HEAD) : le moteur répond lui-même, sans ouvrir de connexion chez le fournisseur."""
+    ext = stream_file.rsplit(".", 1)[-1].lower()
+    kind = {"m3u8": "application/vnd.apple.mpegurl", "ts": "video/mp2t", "mp4": "video/mp4",
+            "mkv": "video/x-matroska"}.get(ext, "application/octet-stream")
+    return Response(status_code=200, media_type=kind)
+
+
 @app.api_route("/{kind}/{username}/{password}/{stream_file}", methods=["GET", "HEAD"])  # HEAD : certains lecteurs (Nuvio) vérifient le lien avant
-async def stream(kind: str, username: str, password: str, stream_file: str):
+async def stream(request: Request, kind: str, username: str, password: str, stream_file: str):
     if kind not in ("live", "movie", "series", "timeshift"):
         return PlainTextResponse("Introuvable", status_code=404)
     if not _profile(username, password):
         return PlainTextResponse("Accès refusé", status_code=401)
+    if request.method == "HEAD":
+        return _head(stream_file)
     radio = _radio(stream_file)
     if radio:
         return RedirectResponse(radio, status_code=302)
@@ -424,10 +434,12 @@ async def stream(kind: str, username: str, password: str, stream_file: str):
 
 
 @app.api_route("/{username}/{password}/{stream_file}", methods=["GET", "HEAD"])
-async def stream_short(username: str, password: str, stream_file: str):
+async def stream_short(request: Request, username: str, password: str, stream_file: str):
     """Forme courte utilisée par certaines applis pour le direct."""
     if not _profile(username, password):
         return PlainTextResponse("Accès refusé", status_code=401)
+    if request.method == "HEAD":
+        return _head(stream_file)
     radio = _radio(stream_file)
     if radio:
         return RedirectResponse(radio, status_code=302)
