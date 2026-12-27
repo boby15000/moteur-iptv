@@ -10,9 +10,9 @@ import secrets
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
-from . import cache, catalog, checker, config, db, epg, extras, health, mdblist, profiles, refdata, settings, sources, stremio, sync, tmdb
+from . import cache, catalog, checker, config, db, epg, extras, health, mdblist, profiles, provider, refdata, rules, settings, sources, stremio, sync, tmdb
 from .ui import CSS, ICONS, JS
 
 log = logging.getLogger("moteur.reglages")
@@ -638,6 +638,48 @@ Télécharge-en une de temps en temps pour la garder ailleurs.</p>
 def _dead_count() -> int:
     with db.session() as conn:
         return conn.execute("SELECT COUNT(*) FROM streams WHERE status = 'dead'").fetchone()[0]
+
+
+@router.get("/reglages/diagnostic", response_class=PlainTextResponse, dependencies=[Depends(_admin)])
+async def play_diagnostic(chaine: str = "TF1"):
+    """Teste depuis le NAS la lecture d'une chaîne comme le font les lecteurs (Nuvio, IPTVNFO) :
+    vérification du lien (HEAD), puis début de lecture (GET), avec plusieurs « User-Agent »."""
+    import httpx
+    from . import stremio
+    _, items = cache.structured("live", "")
+    q = rules.norm(chaine)
+    it = next((x for x in items if rules.norm(x.get("name", "")) == q), None) or \
+        next((x for x in items if q in rules.norm(x.get("name", ""))), None)
+    if not it:
+        return f"Chaîne « {chaine} » introuvable."
+    versions = it.get("qualites") or [{"stream_id": it["stream_id"], "qualite": it.get("qualite") or "Standard"}]
+    agents = {"Nuvio (ExoPlayer)": "ExoPlayerLib/2.19.1", "VLC": "VLC/3.0.20 LibVLC/3.0.20", "Navigateur": "Mozilla/5.0"}
+    out = [f"Chaîne : {it['name']}", ""]
+
+    def run():
+        for v in versions[-1:] + versions[:1]:  # la plus légère (SD) et celle par défaut
+            for fmt in ("m3u8", "ts"):
+                url = provider.stream_url("live", f"{v['stream_id']}.{fmt}")
+                out.append(f"— {v['qualite']} en {fmt.upper()}")
+                for name, ua in agents.items():
+                    line = f"   {name:18}"
+                    try:
+                        with httpx.Client(timeout=15, follow_redirects=True, headers={"User-Agent": ua}) as c:
+                            h = c.head(url)
+                            line += f" HEAD {h.status_code}"
+                            with c.stream("GET", url) as g:
+                                hops = " → ".join(str(r.status_code) for r in g.history) or "direct"
+                                first = next(g.iter_bytes(), b"")[:16] if g.status_code == 200 else b""
+                                kind = "playlist HLS" if first.startswith(b"#EXTM3U") else "vidéo" if first else ""
+                                line += f" | GET {g.status_code} ({hops}, arrivée en {g.url.scheme}) {kind}"
+                    except Exception as e:
+                        line += f" | erreur : {provider.redact(str(e))[:80]}"
+                    out.append(line)
+                    time.sleep(2)  # ménage le fournisseur
+            out.append("")
+    await asyncio.to_thread(run)
+    out.append("HEAD = vérification du lien, GET = lecture. 200 = OK ; 405 = méthode refusée ; 403/401 = refusé.")
+    return provider.redact("\n".join(out))
 
 
 @router.get("/reglages", response_class=HTMLResponse, dependencies=[Depends(_admin)])
