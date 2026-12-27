@@ -6,6 +6,8 @@ La lecture passe par le moteur (/live/...), donc avec la bascule entre versions 
 """
 import datetime as dt
 import gzip
+import hashlib
+import io
 import os
 import threading
 import time
@@ -13,7 +15,7 @@ import xml.etree.ElementTree as ET
 from urllib.parse import quote, unquote
 
 from fastapi import APIRouter
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from . import cache, config, epg, rules
 
@@ -87,15 +89,98 @@ def _now_next(epg_id: str) -> tuple[str, str]:
 
 # ---------------------------------------------------------------- addon
 
+def _poster_url(it: dict) -> str:
+    v = hashlib.sha1(f"{it.get('stream_icon')}|{it.get('name')}|{POSTER_V}".encode()).hexdigest()[:8]
+    return f"{config.PUBLIC_URL}/stremio/affiche/{it['stream_id']}.png?v={v}"
+
+
 def _meta(it: dict, cat_name: str, full: bool = False) -> dict:
+    poster = _poster_url(it)
     m = {"id": f"{PREFIX}{it['stream_id']}", "type": "tv", "name": it.get("name", ""),
-         "poster": it.get("stream_icon") or "", "posterShape": "square", "logo": it.get("stream_icon") or "",
-         "genres": [cat_name] if cat_name else []}
+         "poster": poster, "posterShape": "landscape", "genres": [cat_name] if cat_name else []}
     if full:
         now, nxt = _now_next(it.get("epg_channel_id"))
         m["description"] = "\n".join(x for x in (now, nxt) if x) or cat_name
-        m["background"] = it.get("stream_icon") or ""
+        m["background"] = poster
+        if it.get("stream_icon"):
+            m["logo"] = it["stream_icon"]
     return m
+
+
+# ---------------------------------------------------------------- affiches : logo centré sur un fond propre
+
+POSTER_V = 1
+W, H = 640, 360
+_dir = os.path.join(os.path.dirname(config.DB_PATH) or ".", "affiches")
+
+
+def _fetch_logo(url: str):
+    import httpx
+    from PIL import Image
+    try:
+        r = httpx.get(url, timeout=10, follow_redirects=True, headers={"User-Agent": "moteur-iptv"})
+        r.raise_for_status()
+        img = Image.open(io.BytesIO(r.content))
+        img.load()
+        return img.convert("RGBA")
+    except Exception:
+        return None
+
+
+def _render(it: dict) -> bytes:
+    from PIL import Image, ImageDraw, ImageFont
+    logo = _fetch_logo(it["stream_icon"]) if it.get("stream_icon") else None
+    if logo:
+        bbox = logo.getbbox()  # retire les bords vides
+        if bbox:
+            logo = logo.crop(bbox)
+        # Logo sombre : fond clair ; logo clair ou en couleur : fond sombre
+        px = [p for p in logo.resize((40, 40)).getdata() if p[3] > 128]
+        lum = sum(0.299 * r + 0.587 * g + 0.114 * b for r, g, b, _ in px) / (255 * len(px)) if px else 0.5
+        opaque = len(px) > 0.95 * 1600
+        light = lum < 0.35 and not opaque
+    else:
+        light = False
+    top, bottom = ((236, 240, 245), (206, 213, 224)) if light else ((38, 48, 66), (16, 21, 30))
+    bg = Image.new("RGB", (W, H))
+    d = ImageDraw.Draw(bg)
+    for y in range(H):  # dégradé vertical
+        t = y / (H - 1)
+        d.line([(0, y), (W, y)], fill=tuple(int(a + (b - a) * t) for a, b in zip(top, bottom)))
+    if logo:
+        box_w, box_h = int(W * 0.62), int(H * 0.56)
+        scale = min(box_w / logo.width, box_h / logo.height)
+        logo = logo.resize((max(1, int(logo.width * scale)), max(1, int(logo.height * scale))), Image.LANCZOS)
+        bg.paste(logo, ((W - logo.width) // 2, (H - logo.height) // 2), logo)
+    else:  # pas de logo : le nom en grand
+        name = it.get("name", "")
+        size = 64 if len(name) < 12 else 46 if len(name) < 20 else 34
+        font = ImageFont.load_default(size=size)
+        tw = d.textlength(name, font=font)
+        d.text(((W - tw) / 2, H / 2 - size / 2 - 6), name, font=font, fill=(235, 240, 248))
+    out = io.BytesIO()
+    bg.save(out, "PNG")
+    return out.getvalue()
+
+
+@router.get("/stremio/affiche/{sid}.png")
+async def poster(sid: str):
+    import asyncio
+    _, items = cache.structured("live", "")
+    it = next((x for x in items if str(x.get("stream_id")) == sid), None)
+    if not it:
+        return Response(status_code=404)
+    os.makedirs(_dir, exist_ok=True)
+    key = hashlib.sha1(f"{it.get('stream_icon')}|{it.get('name')}|{POSTER_V}".encode()).hexdigest()
+    path = os.path.join(_dir, key + ".png")
+    if not os.path.exists(path):
+        data = await asyncio.to_thread(_render, it)
+        with open(path + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(path + ".tmp", path)
+    with open(path, "rb") as f:
+        return Response(f.read(), media_type="image/png", headers={
+            "Cache-Control": "public, max-age=604800", "Access-Control-Allow-Origin": "*"})
 
 
 def _login(user: str, pwd: str):
@@ -108,10 +193,11 @@ async def manifest(user: str, pwd: str):
     if not p:
         return _json({"error": "Accès refusé"}, 401)
     cats, _ = _channels(p)
-    catalogs = [{"type": "tv", "id": "moteur-tout", "name": "Toutes les chaînes",
-                 "extra": [{"name": "search"}, {"name": "skip"}]}]
-    catalogs += [{"type": "tv", "id": f"moteur-{c['category_id']}", "name": c["category_name"],
-                  "extra": [{"name": "skip"}]} for c in cats]
+    # Un seul dossier « Les Chaînes » (une seule rangée sur l'accueil de Nuvio) ; les groupes en filtre
+    catalogs = [{"type": "tv", "id": "moteur-chaines", "name": "Les Chaînes",
+                 "genres": [c["category_name"] for c in cats],
+                 "extra": [{"name": "genre", "options": [c["category_name"] for c in cats]},
+                           {"name": "search"}, {"name": "skip"}]}]
     return _json({
         "id": "fr.fourgheon.moteur-iptv" + (f".{p['identifiant']}" if p["identifiant"] else ""),
         "version": "1.0.0" if config.VERSION == "dev" else config.VERSION,
@@ -142,7 +228,9 @@ async def _catalog(user, pwd, cid, extra=""):
     names = {str(c["category_id"]): c["category_name"] for c in cats}
     ex = _extra(extra.removesuffix(".json"))
     gid = cid.removeprefix("moteur-")
-    if gid != "tout":
+    if ex.get("genre"):  # groupe choisi dans « Les Chaînes »
+        gid = next((str(c["category_id"]) for c in cats if c["category_name"] == ex["genre"]), "?")
+    if gid not in ("tout", "chaines"):
         items = [it for it in items if str(it.get("category_id")) == gid]
     if ex.get("search"):
         q = rules.norm(ex["search"])
