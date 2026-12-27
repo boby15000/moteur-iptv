@@ -283,9 +283,10 @@ async def stream(user: str, pwd: str, mid: str):
     from . import provider
     order = ["4K", "Full HD", "HD", "Standard", "SD"]  # affichées de la meilleure à la plus légère
     versions = sorted(versions, key=lambda v: next((k for k, q in enumerate(order) if v["qualite"].startswith(q)), 9))
+    # Format TS seulement : le fournisseur refuse le HLS (.m3u8) avec une erreur 405 (vu au diagnostic).
     # Lien direct du fournisseur d'abord : le lecteur de Nuvio refuse souvent de passer d'une adresse
     # https (le moteur) à une adresse http (le fournisseur). Le lien par le moteur reste en secours.
-    for fmt, note, direct in (("m3u8", "", True), ("ts", " · TS", True), ("m3u8", " · par le moteur", False)):
+    for fmt, note, direct in (("ts", "", True), ("ts", " · par le moteur", False)):
         for v in versions:
             label = v["qualite"] + (f" · {v['abonnement']}" if v.get("abonnement") else "")
             url = provider.stream_url("live", f"{v['stream_id']}.{fmt}") if direct else f"{base}{v['stream_id']}.{fmt}"
