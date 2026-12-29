@@ -105,7 +105,7 @@ def status() -> tuple[str, str, str]:
     if st.get("http") != 200:
         return "total", f"Réponse anormale du fournisseur (HTTP {st.get('http')})", ""
     if st.get("auth") == "0":
-        return "total", "Identifiants refusés par le fournisseur", "Vérifie tes codes dans l'onglet Comptes."
+        return "total", "Identifiants refusés par le fournisseur", "Vérifie tes codes dans Paramètres › Mes Abonnements."
     if st.get("status") and st["status"].lower() != "active":
         return "total", f"Compte {st['status']}", "Ton abonnement n'est plus actif (expiré, suspendu ou banni)."
 

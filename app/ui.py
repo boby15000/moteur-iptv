@@ -138,11 +138,39 @@ input[type=file]::file-selector-button{background:var(--panel2);color:var(--text
 .fiche form input{max-width:150px}
 
 /* --- table pannes --- */
-.list{display:grid;gap:8px}
+.list{display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
 .item{display:flex;align-items:center;gap:12px;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
 .item .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tag{font-size:11.5px;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:1px 7px}
 .empty{text-align:center;color:var(--muted);padding:30px}
+
+/* --- paramètres --- */
+.subtabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:18px;overflow-x:auto;scrollbar-width:none}
+.subtabs::-webkit-scrollbar{display:none}
+.subtabs button{background:none;border:0;border-bottom:2px solid transparent;color:var(--muted);font-weight:600;
+  padding:11px 14px;cursor:pointer;white-space:nowrap;margin-bottom:-1px}
+.subtabs button:hover{color:var(--text)}
+.subtabs button.active{color:var(--text);border-bottom-color:var(--accent)}
+.subtabs .count{background:var(--bad);color:#fff;font-size:11px;padding:1px 6px;border-radius:20px;margin-left:6px}
+.subpanel{display:none}.subpanel.show{display:block}
+.panelhead{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:14px}
+.panelhead .hint{color:var(--muted);font-size:13.5px;margin:0}.panelhead .btn{flex-shrink:0}
+.entries{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius)}
+.entry{display:flex;align-items:center;gap:8px;padding:14px 16px}
+.entry+.entry{border-top:1px solid var(--line)}
+.entry .what{flex:1;min-width:0}.entry form{margin:0}
+.entry .t{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.entry .d{color:var(--muted);font-size:13.5px;margin-top:3px;overflow-wrap:anywhere}
+.ico{width:42px;height:42px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--muted);
+  display:grid;place-items:center;cursor:pointer;flex-shrink:0}
+.ico:hover{color:var(--text);border-color:var(--accent)}.ico.del:hover{color:var(--bad);border-color:var(--bad)}
+.ico:disabled{opacity:.45;cursor:not-allowed}
+.dlg{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:var(--radius);padding:20px;
+  width:min(460px,calc(100vw - 28px));max-height:calc(100dvh - 28px);overflow:auto}
+.dlg::backdrop{background:#000a}
+.dlg h2{font-size:18px;margin:0 0 14px}.dlg .fields{display:grid;gap:12px}
+.dlg .hint{color:var(--muted);font-size:13.5px;margin:12px 0 0}.dlg .hint:empty{display:none}
+.dlgbar{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
 
 /* --- divers --- */
 .toast{position:fixed;right:20px;bottom:20px;background:var(--panel2);border:1px solid var(--line);
@@ -174,21 +202,76 @@ svg{width:20px;height:20px;flex-shrink:0}
   nav.side a{flex-direction:column;gap:3px;font-size:10.5px;padding:7px 4px;margin:0;flex:1;text-align:center}
   nav.side a.logout{margin-top:24px}
 nav.side a .count{position:absolute;margin:0 0 0 18px;font-size:10px;padding:0 5px}
-  main{padding:18px 14px 110px}
+  main{padding:18px 14px 110px;min-width:0}
+  .subtabs button{flex:1 1 auto;padding:9px 5px;font-size:13px;line-height:1.25;white-space:normal}
+  .subtabs .count{margin-left:4px}
+  .add{flex-wrap:wrap}.add input[type=file]{flex:1 1 100%;min-width:0}
+  .panelhead{flex-direction:column-reverse;align-items:stretch}.panelhead .btn{justify-content:center}
+  .dlgbar .btn{flex:1;justify-content:center;padding:10px 8px}
   .toast{left:14px;right:14px;bottom:84px}
 }
 """
 
 JS = r"""
 // --- onglets ---
-function show(tab){
+function show(hash){
+  const old={fournisseur:'parametres',pannes:'parametres/pannes'};  // anciennes adresses
+  let [tab,sub]=(old[hash]||hash).split('/');
+  if(!document.getElementById('tab-'+tab))tab='accueil';
   document.querySelectorAll('section.tab').forEach(s=>s.classList.toggle('show',s.id==='tab-'+tab));
   document.querySelectorAll('nav.side a').forEach(a=>a.classList.toggle('active',a.dataset.tab===tab));
+  if(tab==='parametres'){
+    if(!document.getElementById('sub-'+sub))sub='abonnements';
+    document.querySelectorAll('.subpanel').forEach(p=>p.classList.toggle('show',p.id==='sub-'+sub));
+    document.querySelectorAll('.subtabs button').forEach(b=>{const on=b.dataset.sub===sub;b.classList.toggle('active',on);b.setAttribute('aria-selected',on)});
+    tab+='/'+sub;
+  }
   history.replaceState(null,'','#'+tab);
   window.scrollTo(0,0);
 }
 document.querySelectorAll('nav.side a[data-tab]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();show(a.dataset.tab)}));
+document.querySelectorAll('.subtabs button').forEach(b=>b.addEventListener('click',()=>show('parametres/'+b.dataset.sub)));
 show((location.hash||'#accueil').slice(1));
+
+// --- paramètres : fenêtres « Ajouter / Modifier » ---
+document.querySelectorAll('form[data-confirm]').forEach(f=>f.addEventListener('submit',e=>{if(!confirm(f.dataset.confirm))e.preventDefault()}));
+function wireDialog(d,url){
+  const f=d.querySelector('form'),out=d.querySelector('.out');
+  d.querySelector('[data-close]').onclick=()=>d.close();
+  d.querySelector('[data-test]').onclick=async()=>{
+    out.style.color='';out.textContent='Test en cours…';
+    try{const r=await (await fetch(url,{method:'POST',body:new FormData(f)})).json();
+      out.style.color=r.ok?'var(--ok)':'var(--bad)';out.textContent=r.message;
+    }catch(_){out.style.color='var(--bad)';out.textContent='Le test a échoué.'}};
+  return title=>{f.reset();out.textContent='';out.style.color='';
+    f.querySelectorAll('.pw input').forEach(i=>i.type='password');
+    d.querySelector('h2').textContent=title;d.showModal();return f};
+}
+const subdlg=document.getElementById('subdlg');
+if(subdlg){
+  const open=wireDialog(subdlg,'/reglages/fournisseur/test');
+  document.getElementById('subadd').onclick=()=>{const f=open('Ajouter un abonnement');
+    f.action='/reglages/abonnements/ajouter';f.elements.n.value='';
+    f.elements.mot_de_passe.required=true;f.elements.mot_de_passe.placeholder=''};
+  document.querySelectorAll('[data-edit-sub]').forEach(b=>b.onclick=()=>{const f=open('Modifier « '+b.dataset.nom+' »'),e=f.elements;
+    f.action='/reglages/abonnements/modifier';e.n.value=b.dataset.n;e.nom.value=b.dataset.nom;
+    e.url.value=b.dataset.url;e.identifiant.value=b.dataset.identifiant;
+    e.mot_de_passe.required=false;e.mot_de_passe.placeholder='Laisser vide pour ne pas le changer'});
+  document.getElementById('s-lien').addEventListener('input',ev=>{
+    try{const u=new URL(ev.target.value.trim()),e=subdlg.querySelector('form').elements;e.url.value=u.origin;
+      if(u.searchParams.get('username'))e.identifiant.value=u.searchParams.get('username');
+      if(u.searchParams.get('password'))e.mot_de_passe.value=u.searchParams.get('password');
+    }catch(_){}});
+}
+const keydlg=document.getElementById('keydlg');
+if(keydlg){
+  const open=wireDialog(keydlg,'/reglages/cles/test');
+  document.querySelectorAll('[data-edit-key]').forEach(b=>b.onclick=()=>{const f=open(b.dataset.nom),e=f.elements;
+    e.service.value=b.dataset.service;f.querySelector('label').textContent=b.dataset.ph.startsWith('http')?'Adresse':b.dataset.ph;
+    e.valeur.required=b.dataset.on!=='1';
+    e.valeur.placeholder=b.dataset.on==='1'?'Laisser vide pour ne pas changer':b.dataset.ph;
+    f.querySelector('a').href=b.dataset.lien});
+}
 
 // --- message ---
 const toast=document.querySelector('.toast');
@@ -276,6 +359,9 @@ def _svg(path: str) -> str:
 
 
 ICONS = {
+    "gear": _svg('<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h9M17 18h3"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="18" r="2"/>'),
+    "pencil": _svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/>'),
+    "trash": _svg('<path d="M3 6h18M8 6V4a1 1 0 011-1h6a1 1 0 011 1v2M19 6l-1 14a1 1 0 01-1 1H7a1 1 0 01-1-1L5 6M10 11v6M14 11v6"/>'),
     "home": _svg('<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>'),
     "tv": _svg('<rect x="2" y="7" width="20" height="13" rx="2"/><path d="M17 2l-5 5-5-5"/>'),
     "radio": _svg('<circle cx="12" cy="12" r="2"/><path d="M16.2 7.8a6 6 0 010 8.4M7.8 16.2a6 6 0 010-8.4M19.1 4.9a10 10 0 010 14.2M4.9 19.1a10 10 0 010-14.2"/>'),

@@ -72,6 +72,11 @@ def _run() -> dict:
     _check_expiry(info.get("user_info") or {}, sources.name(0))
 
     errors = _sync_source(0, stats)
+    if not errors:  # restes d'un abonnement supprimé ou devenu le principal
+        known = [s["n"] for s in provider.sources()]
+        with db.session() as conn:
+            for table in ("streams", "categories"):
+                conn.execute(f"DELETE FROM {table} WHERE src NOT IN ({','.join('?' * len(known))})", known)
 
     with db.session() as conn:
         db.set_meta(conn, "last_sync", str(int(time.time())))

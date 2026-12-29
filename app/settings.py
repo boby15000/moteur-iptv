@@ -17,8 +17,8 @@ def _path() -> str:
 
 def _apply() -> None:
     f = _data.get("fournisseur")
-    if f and f.get("url"):
-        config.PROVIDER_URL = f["url"].strip().rstrip("/")
+    if f is not None:  # adresse vide : abonnement supprimé depuis l'interface
+        config.PROVIDER_URL = f.get("url", "").strip().rstrip("/")
         config.PROVIDER_USER = f.get("identifiant", "").strip()
         config.PROVIDER_PASS = f.get("mot_de_passe", "").strip()
     keys = _data.get("cles") or {}
@@ -28,6 +28,9 @@ def _apply() -> None:
         config.MDBLIST_API_KEY = keys["mdblist"].strip()
     if keys.get("ntfy"):
         config.NTFY_URL = keys["ntfy"].strip()
+    for k, name in (("tmdb", "TMDB_API_KEY"), ("mdblist", "MDBLIST_API_KEY"), ("ntfy", "NTFY_URL")):
+        if k in keys and keys[k] is None:  # clé supprimée depuis l'interface
+            setattr(config, name, "")
     words = _data.get("mots_cles")
     if words is not None:
         config.KEEP_KEYWORDS[:] = [w.strip().lower() for w in words if w.strip()]
