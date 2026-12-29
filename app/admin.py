@@ -716,8 +716,8 @@ async def page(msg: str = "", q: str = ""):
     tabs = [
         ("accueil", "home", "Accueil", ""),
         ("rangement", "tv", "Rangement", ""),
-        ("profils", "users", "Profils", ""),
         ("recherche", "search", "Recherche", ""),
+        ("profils", "users", "Profils", ""),
         ("parametres", "gear", "Paramètres", '<span class="count">!</span>' if not config.provider_ready()
          else f'<span class="count">{dead}</span>' if dead else ""),
     ]
