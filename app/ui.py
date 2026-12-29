@@ -44,7 +44,7 @@ section.tab{display:none}section.tab.show{display:block;animation:fade .2s}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin-bottom:16px}
 .card h2{font-size:16px;margin:0 0 4px}
 .card .hint{color:var(--muted);font-size:13.5px;margin:0 0 14px}
-.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));margin-bottom:16px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:16px}
 .stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px}
 .stat .k{color:var(--muted);font-size:13px;display:flex;align-items:center;gap:8px}
 .stat .v{font-size:28px;font-weight:700;margin-top:6px}
@@ -172,6 +172,23 @@ form.dirty .savebar.float{visibility:visible}
 .dlg .hint{color:var(--muted);font-size:13.5px;margin:12px 0 0}.dlg .hint:empty{display:none}
 .dlgbar{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
 
+/* --- accueil --- */
+.slim{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:10px 14px;
+  color:var(--muted);text-decoration:none;font-size:14px;margin-bottom:24px}
+.slim:hover{border-color:var(--accent);color:var(--text)}
+.slim svg{width:17px;height:17px}.slim span{flex:1}.slim i{font-style:normal;color:var(--accent)}
+.sec{font-size:17px;margin:0 0 2px}.sechint{color:var(--muted);font-size:13.5px;margin:0 0 12px}
+.subs{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));margin-bottom:24px}
+.subcard{margin:0}.subcard .t{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.subcard h2{font-size:18px;margin:0}
+.valid{margin:4px 0 16px;color:var(--muted);font-size:14px}.valid.warn{color:var(--warn)}.valid.bad{color:var(--bad)}
+.bigs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.big{background:var(--panel2);border-radius:10px;padding:10px 12px;min-width:0}
+.big .v{font-size:21px;font-weight:700;font-variant-numeric:tabular-nums}.big .k{font-size:13px}.big .s{color:var(--muted);font-size:12px}
+.subcard dl{margin:14px 0 0}.subcard dl div{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-top:1px solid var(--line);font-size:14px}
+.subcard dt{color:var(--muted)}.subcard dd{margin:0;font-variant-numeric:tabular-nums}
+.badge.ok{background:rgba(60,207,142,.15);color:var(--ok)}
+
 /* --- divers --- */
 .toast{position:fixed;right:20px;bottom:20px;background:var(--panel2);border:1px solid var(--line);
   border-left:4px solid var(--ok);border-radius:10px;padding:12px 16px;box-shadow:0 10px 30px #0006;
@@ -256,6 +273,7 @@ function show(hash){
   if(open)open.scrollIntoView();else window.scrollTo(0,0);
 }
 document.querySelectorAll('nav.side a[data-tab]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();show(a.dataset.tab)}));
+document.querySelectorAll('[data-go]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();show(a.getAttribute('href').slice(1))}));
 document.querySelectorAll('.subtabs button').forEach(b=>b.addEventListener('click',()=>show(b.closest('section.tab').id.slice(4)+'/'+b.dataset.sub)));
 document.querySelectorAll('.acc').forEach(b=>b.addEventListener('click',()=>{const t=b.closest('section.tab').id.slice(4);show(b.classList.contains('open')?t:t+'/'+b.dataset.acc)}));
 phone.addEventListener('change',()=>show(location.hash.slice(1)));

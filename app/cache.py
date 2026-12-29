@@ -17,6 +17,7 @@ _build_lock = threading.Lock()
 _cache: dict[tuple, tuple[bytes, bytes]] = {}
 _catalog: dict[tuple, tuple[list, list]] = {}
 _variants: dict[str, dict] = {}
+_revision = 0
 
 KIDS_GENRES = ("animation", "familial")
 AGE_ALIASES = {"U": 0, "TP": 0, "0": 0, "TOUS PUBLICS": 0, "ALL": 0}
@@ -110,7 +111,13 @@ def _light(kind: str, cats: list, items: list) -> dict:
 
 # ---------------------------------------------------------------- reconstruction
 
+def revision() -> int:
+    """Change à chaque reconstruction du catalogue."""
+    return _revision
+
+
 def rebuild() -> None:
+    global _revision
     from . import catalog  # import tardif (catalog dépend de tmdb qui dépend du cache)
 
     with _build_lock:
@@ -140,6 +147,7 @@ def rebuild() -> None:
             _catalog.update(structured)
             _variants.clear()
             _variants.update(variants)
+            _revision += 1
 
     size = sum(len(gz) for _, gz in new.values()) // 1024
     log.info("Cache reconstruit : %d listes, %d Ko compressés", len(new), size)

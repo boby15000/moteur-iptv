@@ -12,7 +12,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
-from . import cache, catalog, checker, config, db, epg, extras, health, mdblist, platforms, profiles, provider, refdata, rules, settings, sources, stremio, sync, tmdb
+from . import cache, catalog, config, db, epg, extras, health, mdblist, platforms, profiles, provider, refdata, rules, settings, sources, stremio, sync, tmdb
 from .ui import CSS, ICONS, JS
 
 log = logging.getLogger("moteur.reglages")
@@ -130,8 +130,7 @@ def _health() -> tuple[str, str, str]:
         return "bad", "Synchronisation en retard", f"Dernière réussite le {_fmt_date(last)}. Le fournisseur est peut-être injoignable."
     if days is not None and days < 7:
         return "warn", "Abonnement bientôt expiré", f"Il expire dans {max(0, int(days))} jour(s)."
-    exp_txt = f" · abonnement jusqu'au {time.strftime('%d/%m/%Y', time.localtime(int(exp)))}" if days is not None else ""
-    return "", "Tout fonctionne", f"Dernière synchro le {_fmt_date(last)}{exp_txt}"
+    return "", "Tout fonctionne", f"Dernière synchro le {_fmt_date(last)}"
 
 
 def _stat(icon: str, label: str, value, sub: str = "") -> str:
@@ -152,74 +151,65 @@ def _changelog_html() -> str:
             f'<div style="margin-top:12px">{days}</div></details></div>')
 
 
-def _compare_card() -> str:
-    rows = sources.compare()
-    if not rows:
-        return ""
-    best = max(rows, key=lambda o: (not o["expire"], o["films"] + o["series"] + o["chaines"] + o["exclusifs"]))
-    lines = [("Chaînes", "chaines"), ("Films", "films"), ("Séries", "series"), ("Chaînes avec replay", "replay"),
-             ("En 4K / FHD", "hd"), ("Rien que chez lui", "exclusifs"), ("Vidéos en panne", "pannes"),
-             ("Connexions simultanées", "connexions"), ("Fin de l'abonnement", "fin")]
-    head = "".join(f'<th style="text-align:right;padding:6px 8px">{E(o["nom"])}'
-                   + (" ⭐" if o is best else "") + "</th>" for o in rows)
-    body = "".join(
-        f'<tr><td style="padding:6px 0;color:var(--muted)">{E(label)}</td>'
-        + "".join(f'<td style="text-align:right;padding:6px 8px">{E(str(o[key]))}</td>' for o in rows) + "</tr>"
-        for label, key in lines)
-    state = "".join(f'<tr><td style="padding:6px 0;color:var(--muted)">État</td>'
-                    + "".join('<td style="text-align:right;padding:6px 8px">'
-                              + ("⛔ expiré" if o["expire"] else "⚠️ bloqué" if o["bloque"] else "✅ actif") + "</td>"
-                              for o in rows) + "</tr>" for _ in [0])
-    return f"""<div class="card"><h2>Comparatif des abonnements</h2>
-  <p class="hint">Contenu gardé en français. ⭐ = celui qui t'apporte le plus. « Rien que chez lui » : ce que tu perdrais sans lui.</p>
-  <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px">
-  <tr><th></th>{head}</tr>{body}{state}</table></div></div>"""
+def _nb(value) -> str:
+    """36660 -> 36 660"""
+    return f"{value:,}".replace(",", "\u202f") if isinstance(value, int) else str(value)
 
 
-def _flux_card(t: dict, pct: int, paused: str) -> str:
-    if config.TESTS_NUIT:
-        return f"""<div class="card"><h2>Vérification des flux</h2>
-  <p class="hint">Chaque nuit, entre {config.CHECK_START} h et {config.CHECK_END} h, le moteur teste au plus {config.MAX_TESTS_NIGHT} flux.</p>{paused}
-  <div class="bar"><i style="width:{pct}%"></i></div>
-  <div class="row" style="color:var(--muted);font-size:13.5px"><span>{t["testes"]} testés · {t["restants"]} restants</span>
-  <span style="text-align:right">{t["morts"]} en panne retirés</span></div></div>"""
-    return f"""<div class="card"><h2>Vidéos en panne</h2>
-  <p class="hint">Pour ménager ton fournisseur, le moteur n'ouvre aucune vidéo de lui-même.
-  Quand une vidéo ne se lance pas dans tes applis, elles le signalent : après 2 échecs, elle est retirée
-  (et remise si elle remarche). La langue vient des noms et des fiches ouvertes.</p>
-  <div class="row" style="color:var(--muted);font-size:13.5px"><span>{t["morts"]} vidéo(s) retirée(s)</span>
-  <span style="text-align:right">voir Paramètres › Pannes</span></div></div>"""
+def _validity(o: dict) -> tuple[str, str]:
+    """(classe, texte) de la fin de validité d'un abonnement."""
+    if not o["connu"]:
+        return "", "Pas encore vérifié : les chiffres arrivent après la synchronisation"
+    if not o["exp"]:
+        return "", "Sans date de fin"
+    days = int((o["exp"] - time.time()) // 86400)
+    if days < 0:
+        return "bad", f"Terminé depuis le {o['fin']}"
+    left = "dernier jour" if not days else "encore 1 jour" if days == 1 else f"encore {days} jours"
+    return "bad" if days < 7 else "warn" if days < 30 else "", f"Valable jusqu'au {o['fin']} · {left}"
+
+
+def _sub_card(o: dict, best: bool, several: bool) -> str:
+    cls, etat = ("bad", "Expiré") if o["expire"] else ("kid", "Bloqué") if o["bloque"] else ("ok", "Actif") if o["connu"] else ("kid", "À vérifier")
+    vcls, valid = _validity(o)
+    main = "".join(f'<div class="big"><div class="v">{_nb(o[k])}</div><div class="k">{label}</div><div class="s">sur {_nb(o["total_" + k])}</div></div>'
+                   for k, label in (("chaines", "Chaînes"), ("films", "Films"), ("series", "Séries")))
+    more = [("Chaînes avec replay", _nb(o["replay"])), ("En 4K / Full HD", _nb(o["hd"]))]
+    if several:
+        more.append(("Rien que chez lui", _nb(o["exclusifs"])))
+    more.append(("Connexions utilisées", f'{o["actives"]} / {o["connexions"]}'))
+    lines = "".join(f"<div><dt>{k}</dt><dd>{E(v)}</dd></div>" for k, v in more)
+    star = '<span class="tag">⭐ Le plus complet</span>' if best else ""
+    return f"""<div class="card subcard"><div class="t"><h2>{E(o["nom"])}</h2><span class="badge {cls}">{etat}</span>{star}</div>
+<p class="valid {vcls}">{E(valid)}</p><div class="bigs">{main}</div><dl>{lines}</dl></div>"""
 
 
 def _tab_home(disabled: str) -> str:
     cls, title, detail = _health()
-    stats = json.loads(db.get_meta("last_stats", "{}") or "{}")
-    t = checker.stats()
-    total = t["testes"] + t["restants"]
-    pct = int(100 * t["testes"] / total) if total else 0
+    dead = _dead_count()
     tm = tmdb.stats() if tmdb.enabled() else None
     md = mdblist.stats() if mdblist.enabled() else None
-    active, max_cons = health.connections()
-    g = lambda k: stats.get(k, {}).get("gardés", "—")
-    tot = lambda k: stats.get(k, {}).get("total")
-
-    def sub(k):
-        return f"sur {tot(k)} chez le fournisseur" if tot(k) else ""
-
     old = extras.new_version_seen()
     upd = (f'<div class="banner ok">Mise à jour installée : <b>version {E(config.VERSION)}</b>'
-           f'{f" (avant : {E(old)})" if old else ""}. Le détail est dans « Nouveautés des versions », en bas de page.</div>'
+           f'{f" (avant : {E(old)})" if old else ""}. Le détail est dans « Nouveautés des versions », plus bas.</div>'
            if old is not None and config.VERSION != "dev" else "")
-    paused = '<p class="hint" style="color:var(--warn)">En pause pendant 30 min : le fournisseur a refusé une connexion.</p>' \
-        if health.tests_paused() else ""
+
+    subs = sources.overview()
+    several = len(subs) > 1
+    best = max(subs, key=lambda o: (not o["expire"], o["films"] + o["series"] + o["chaines"] + o["exclusifs"]))["n"] if several else None
+    cards = "".join(_sub_card(o, o["n"] == best, several) for o in subs)
+    hint = ("Contenu gardé en français, sur le total du fournisseur. « Rien que chez lui » : ce que tu perdrais sans cet abonnement."
+            if several else "Contenu gardé en français, sur le total du fournisseur.")
+    subs_html = (f'<h2 class="sec">Abonnement{"s" if several else ""}</h2><p class="sechint">{hint}</p><div class="subs">{cards}</div>'
+                 if subs else "")
+
+    def uniq(kind: str, field: str) -> str:
+        return _nb(len({str(it.get(field)) for it in cache.structured(kind)[1]}))
 
     actions = [
-        ("sync", "sync", "Synchroniser", "Récupère le catalogue du fournisseur maintenant."),
-        ("check", "check", "Tester 20 flux", "Vérifie tout de suite 20 chaînes ou films."),
-        ("tmdb", "star", "Compléter les fiches", "Cherche 50 films/séries sur TMDB."),
-        ("notes", "star", "Récupérer les notes", "Notes IMDb, Rotten Tomatoes… (MDBList)."),
-        ("epg", "guide", "Refaire le guide TV", "Reconstruit le programme TV allégé."),
-        ("rapport", "bell", "Envoyer le rapport", "Reçois tout de suite le résumé de la semaine."),
+        ("sync", "sync", "Synchroniser", "Relit le catalogue de chaque abonnement."),
+        ("epg", "guide", "Refaire le guide TV", "Reconstruit le programme TV de toutes les chaînes."),
+        ("fiches", "star", "Compléter les fiches", "Affiches, résumés et notes manquants."),
     ]
     buttons = "".join(
         f'<button class="action" name="action" value="{v}"{disabled}><div class="ic">{ICONS[i]}</div>'
@@ -227,25 +217,20 @@ def _tab_home(disabled: str) -> str:
         for v, i, t1, t2 in actions
     )
     return f"""
-<h1>Tableau de bord</h1><p class="sub">L'état de ton catalogue en un coup d'œil.</p>{upd}
+<h1>Tableau de bord</h1><p class="sub">L'état de tes abonnements et de ton catalogue.</p>{upd}
 <div class="card health"><div class="dot {cls}"></div><div><div class="t">{E(title)}</div><div class="m">{E(detail)}</div></div></div>
+<a class="slim" href="#parametres/pannes" data-go>{ICONS["alert"]}<span>{"Aucune vidéo en panne" if not dead else f"{_nb(dead)} vidéo{'s' if dead > 1 else ''} en panne"}</span><i>Détail ›</i></a>
+{subs_html}
+<h2 class="sec">Dans tes applis</h2><p class="sechint">Une fois tout réuni, sans les doublons.</p>
 <div class="grid">
-  {_stat("tv", "Chaînes", g("live"), sub("live"))}
-  {_stat("film", "Films", g("vod"), sub("vod"))}
-  {_stat("film", "Séries", g("series"), sub("series"))}
-  {_stat("radio", "Radios", len(refdata.radios()), "françaises, avec logos")}
-</div>
-{_flux_card(t, pct, paused)}
-{_compare_card()}
-<div class="grid">
-  {_stat("server", "Connexions", f"{active}/{max_cons}" if max_cons else "—", "utilisées en ce moment")}
-  {_stat("star", "Fiches TMDB", tm["trouves"] if tm else "—", f'{tm["introuvables"]} introuvables' if tm else "clé TMDB absente")}
-  {_stat("star", "Notes", md["notes"] if md else "—", f'{md["aujourdhui"]}/{md["quota"]} demandes aujourd\'hui' if md else "clé MDBList absente")}
+  {_stat("tv", "Chaînes", _nb(max(0, len(cache.structured("live")[1]) - len(refdata.radios()))), f"et {len(refdata.radios())} radios")}
+  {_stat("film", "Films", uniq("vod", "stream_id"), f'{_nb(tm["trouves"])} fiches TMDB, séries comprises' if tm else "clé TMDB absente")}
+  {_stat("film", "Séries", uniq("series", "series_id"), f'{_nb(md["notes"])} notes récupérées' if md else "clé MDBList absente")}
   {_stat("guide", "Guide TV", "Prêt" if epg.available() else "—", f"{config.EPG_DAYS} jours de programmes")}
 </div>
-<div class="card"><h2>Actions rapides</h2><p class="hint">Elles tournent en arrière-plan : reviens dans quelques minutes pour voir le résultat.</p>
-<form method="post" action="/reglages/action" data-busy><div class="actions">{buttons}</div></form></div>
 {_changelog_html()}
+<div class="card"><h2>Actions rapides</h2><p class="hint">Elles concernent tous tes abonnements et tournent en arrière-plan, quelques minutes. Le moteur les fait déjà chaque nuit.</p>
+<form method="post" action="/reglages/action" data-busy><div class="actions">{buttons}</div></form></div>
 <a href="/deconnexion" class="btn ghost mobile-only">{ICONS["logout"]}Se déconnecter</a>"""
 
 
@@ -577,7 +562,7 @@ def _subs_panel(disabled: str) -> str:
         fin = f"jusqu'au {sources._date(info.get('exp_date'))}" if str(info.get("exp_date") or "0") != "0" else \
             "sans date de fin" if info else "pas encore vérifié"
         cls, etat = ("bad", "Expiré") if sources.expired(n) else ("kid", "Bloqué") if sources.blocked(n) else \
-            ("", "Actif") if info else ("kid", "À vérifier")
+            ("ok", "Actif") if info else ("kid", "À vérifier")
         main = '<span class="tag">Principal</span>' if not n and a["nom"] != "Principal" else ""
         warn = f"Supprimer l'abonnement « {a['nom']} » ? Ses chaînes, films et séries seront retirés du moteur."
         if not n:
@@ -724,7 +709,7 @@ async def page(msg: str = "", q: str = ""):
     nav = "".join(f'<a href="#{k}" data-tab="{k}">{ICONS[i]}<span>{label}</span>{extra}</a>' for k, i, label, extra in tabs)
     nav += f'<a href="/deconnexion" class="logout">{ICONS["logout"]}<span>Quitter</span></a>'
     sections = {
-        "accueil": _tab_home(disabled),
+        "accueil": await asyncio.to_thread(_tab_home, disabled),
         "rangement": _tab_rangement(disabled),
         "profils": _tab_profiles(disabled),
         "recherche": _tab_recherche(q, disabled),
@@ -744,14 +729,15 @@ async def page(msg: str = "", q: str = ""):
 @router.post("/reglages/action", dependencies=[Depends(_admin), Depends(_writable)])
 async def action(request: Request):
     what = (await request.form()).get("action")
+
+    def fiches():
+        tmdb.run(200)
+        mdblist.run(200)
     jobs = {
         "sync": (sync.run, "Synchronisation lancée."),
-        "check": (lambda: checker.run(20), "Test de 20 flux lancé."),
-        "tmdb": (lambda: tmdb.run(50), "Recherche TMDB lancée (50 titres)."),
+        "fiches": (fiches, "Fiches et notes en cours de complétion (200 titres de chaque)."),
         "epg": (epg.build, "Guide TV en cours de reconstruction."),
-        "notes": (lambda: mdblist.run(200), "Récupération des notes lancée (200 titres)."),
         "plateformes": (lambda: platforms.run(force=True), "Mise à jour des plateformes lancée : une dizaine de minutes."),
-        "rapport": (lambda: extras.weekly_report(force=True), "Rapport envoyé sur ton téléphone (ntfy)."),
     }
     if what not in jobs:
         return _back("Action inconnue.")

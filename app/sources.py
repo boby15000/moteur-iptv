@@ -135,47 +135,71 @@ def _date(ts) -> str:
     return time.strftime("%d/%m/%Y", time.localtime(ts)) if ts else "illimité"
 
 
-def compare() -> list[dict]:
-    """Ce que chaque abonnement apporte (contenu gardé en français), pour choisir lequel renouveler."""
-    srcs = provider.sources()
-    if len(srcs) < 2:
-        return []
-    from . import tmdb
-    fiches = tmdb.load_all()
-    owners: dict[tuple, set] = {}
-    out = {s["n"]: {"n": s["n"], "nom": s["nom"], "chaines": 0, "films": 0, "series": 0, "replay": 0,
-                    "hd": 0, "exclusifs": 0, "pannes": 0} for s in srcs}
+_counts: dict = {}   # comptage gardé jusqu'à la prochaine reconstruction du catalogue (il relit toute la base)
+
+
+def _count(srcs: list[int]) -> dict[int, dict]:
+    from . import cache
+    key = (cache.revision(), tuple(srcs))
+    if _counts.get("key") == key:
+        return _counts["out"]
+    fiches = {}
     with db.session() as conn:
-        rows = conn.execute("SELECT type, id, name, src, keep, status, raw FROM streams").fetchall()
+        for r in conn.execute("SELECT type, id, tmdb_id FROM tmdb WHERE tmdb_id IS NOT NULL"):
+            fiches[(r["type"], r["id"])] = r["tmdb_id"]
+        rows = conn.execute(
+            "SELECT type, id, name, src, keep, status, CASE WHEN type = 'live' THEN "
+            "raw LIKE '%\"tv_archive\": 1%' OR raw LIKE '%\"tv_archive\": \"1\"%' ELSE 0 END AS arch FROM streams").fetchall()
+    out = {n: {"chaines": 0, "films": 0, "series": 0, "total_chaines": 0, "total_films": 0, "total_series": 0,
+               "replay": 0, "hd": 0, "exclusifs": 0, "pannes": 0} for n in srcs}
+    owners: dict[tuple, set] = {}
+    titles: dict[tuple, list] = {}
     for r in rows:
         o = out.get(r["src"])
         if not o:
             continue
+        kind = r["type"]
+        name_ = {"live": "chaines", "vod": "films", "series": "series"}[kind]
+        o["total_" + name_] += 1
         if r["status"] == "dead":
             o["pannes"] += 1
         if not r["keep"]:
             continue
-        kind = r["type"]
-        o[{"live": "chaines", "vod": "films", "series": "series"}[kind]] += 1
+        o[name_] += 1
+        o["replay"] += bool(r["arch"])
         if rules.quality(r["name"]) <= 2:  # 8K, 4K, FHD
             o["hd"] += 1
-        if kind == "live":
-            if '"tv_archive": 1' in r["raw"] or '"tv_archive": "1"' in r["raw"]:
-                o["replay"] += 1
-            key = ("live", rules.norm(r["name"]))
-        else:
+        if len(srcs) > 1:
+            # même titre ou même fiche TMDB ailleurs = pas exclusif (un abonnement récent n'a pas encore toutes ses fiches)
+            keys = [(kind, rules.norm(r["name"] if kind == "live" else rules.display_name(r["name"])))]
             t = fiches.get((kind, r["id"]))
-            key = (kind, str(t["tmdb_id"])) if t else (kind, rules.norm(rules.display_name(r["name"])))
-        owners.setdefault(key, set()).add(r["src"])
-    for who in owners.values():
-        if len(who) == 1:
-            out[next(iter(who))]["exclusifs"] += 1
-    off = inactive()
+            if t and kind != "live":
+                keys.append((kind, "fiche", t))
+            for k in keys:
+                owners.setdefault(k, set()).add(r["src"])
+            titles.setdefault((r["src"], keys[-1]), keys)
+    for (n, _), keys in titles.items():
+        if all(len(owners[k]) == 1 for k in keys):
+            out[n]["exclusifs"] += 1
+    _counts.update(key=key, out=out)
+    return out
+
+
+def overview() -> list[dict]:
+    """Chaque abonnement : validité, état, connexions et ce qu'il apporte (contenu gardé en français)."""
+    from . import health
+    srcs = provider.sources()
+    counts = _count([s["n"] for s in srcs])
+    out = []
     for s in srcs:
-        o = out[s["n"]]
-        info = user_info(s["n"])
-        o["fin"] = _date(info.get("exp_date"))
-        o["connexions"] = info.get("max_connections") or "?"
-        o["expire"] = s["n"] in off
-        o["bloque"] = blocked(s["n"])
-    return list(out.values())
+        n, info = s["n"], user_info(s["n"])
+        st = _state(n)
+        active, maxi = health.connections() if not n else (int(st.get("active") or 0), int(st.get("max") or 0))
+        try:
+            exp = int(info.get("exp_date") or 0)
+        except (TypeError, ValueError):
+            exp = 0
+        out.append({"n": n, "nom": s["nom"], **counts[n], "connu": bool(info), "exp": exp, "fin": _date(info.get("exp_date")),
+                    "actives": active, "connexions": maxi or info.get("max_connections") or "?",
+                    "expire": expired(n), "bloque": blocked(n)})
+    return out
