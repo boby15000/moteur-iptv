@@ -153,6 +153,7 @@ input[type=file]::file-selector-button{background:var(--panel2);color:var(--text
 .subtabs button.active{color:var(--text);border-bottom-color:var(--accent)}
 .subtabs .count{background:var(--bad);color:#fff;font-size:11px;padding:1px 6px;border-radius:20px;margin-left:6px}
 .subpanel{display:none}.subpanel.show{display:block}
+.acc{display:none}
 .panelhead{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:14px}
 .panelhead .hint{color:var(--muted);font-size:13.5px;margin:0}.panelhead .btn{flex-shrink:0}
 .entries{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius)}
@@ -203,8 +204,15 @@ svg{width:20px;height:20px;flex-shrink:0}
   nav.side a.logout{margin-top:24px}
 nav.side a .count{position:absolute;margin:0 0 0 18px;font-size:10px;padding:0 5px}
   main{padding:18px 14px 110px;min-width:0}
-  .subtabs button{flex:1 1 auto;padding:9px 5px;font-size:13px;line-height:1.25;white-space:normal}
-  .subtabs .count{margin-left:4px}
+  .subtabs{display:none}
+  .acc{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:var(--panel);border:1px solid var(--line);
+    border-radius:var(--radius);padding:15px 16px;margin-bottom:10px;font-weight:600;cursor:pointer;scroll-margin-top:12px}
+  .acc svg:first-child{color:var(--accent)}
+  .acc span:not(.count){flex:1}
+  .acc .count{background:var(--bad);color:#fff;font-size:12px;padding:1px 7px;border-radius:20px}
+  .acc svg:last-child{color:var(--muted);transition:transform .2s}
+  .acc.open{border-color:var(--accent)}.acc.open svg:last-child{transform:rotate(180deg)}
+  .subpanel.show{padding:4px 0 14px;animation:fade .2s}
   .add{flex-wrap:wrap}.add input[type=file]{flex:1 1 100%;min-width:0}
   .panelhead{flex-direction:column-reverse;align-items:stretch}.panelhead .btn{justify-content:center}
   .dlgbar .btn{flex:1;justify-content:center;padding:10px 8px}
@@ -214,6 +222,7 @@ nav.side a .count{position:absolute;margin:0 0 0 18px;font-size:10px;padding:0 5
 
 JS = r"""
 // --- onglets ---
+const phone=matchMedia('(max-width:820px)');
 function show(hash){
   const old={fournisseur:'parametres',pannes:'parametres/pannes'};  // anciennes adresses
   let [tab,sub]=(old[hash]||hash).split('/');
@@ -221,16 +230,20 @@ function show(hash){
   document.querySelectorAll('section.tab').forEach(s=>s.classList.toggle('show',s.id==='tab-'+tab));
   document.querySelectorAll('nav.side a').forEach(a=>a.classList.toggle('active',a.dataset.tab===tab));
   if(tab==='parametres'){
-    if(!document.getElementById('sub-'+sub))sub='abonnements';
+    if(!document.getElementById('sub-'+sub))sub=phone.matches?'':'abonnements';  // téléphone : tout est enroulé au départ
+    document.querySelectorAll('.acc').forEach(b=>{const on=b.dataset.acc===sub;b.classList.toggle('open',on);b.setAttribute('aria-expanded',on)});
     document.querySelectorAll('.subpanel').forEach(p=>p.classList.toggle('show',p.id==='sub-'+sub));
     document.querySelectorAll('.subtabs button').forEach(b=>{const on=b.dataset.sub===sub;b.classList.toggle('active',on);b.setAttribute('aria-selected',on)});
-    tab+='/'+sub;
+    if(sub)tab+='/'+sub;
   }
   history.replaceState(null,'','#'+tab);
-  window.scrollTo(0,0);
+  const open=phone.matches&&document.querySelector('section.show .acc.open');
+  if(open)open.scrollIntoView();else window.scrollTo(0,0);
 }
 document.querySelectorAll('nav.side a[data-tab]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();show(a.dataset.tab)}));
 document.querySelectorAll('.subtabs button').forEach(b=>b.addEventListener('click',()=>show('parametres/'+b.dataset.sub)));
+document.querySelectorAll('.acc').forEach(b=>b.addEventListener('click',()=>show(b.classList.contains('open')?'parametres':'parametres/'+b.dataset.acc)));
+phone.addEventListener('change',()=>show(location.hash.slice(1)));
 show((location.hash||'#accueil').slice(1));
 
 // --- paramètres : fenêtres « Ajouter / Modifier » ---

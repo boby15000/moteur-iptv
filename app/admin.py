@@ -503,7 +503,10 @@ def _tab_params(disabled: str, dead: int) -> str:
                "sauvegardes": _backups_card(disabled), "pannes": _tab_dead(disabled)}
     count = {"pannes": f'<span class="count">{dead}</span>' if dead else ""}
     bar = "".join(f'<button type="button" role="tab" data-sub="{k}">{label}{count.get(k, "")}</button>' for k, label in PARAM_TABS)
-    panels = "".join(f'<div class="subpanel" id="sub-{k}" role="tabpanel">{content[k]}</div>' for k, _ in PARAM_TABS)
+    icons = {"abonnements": "server", "services": "star", "sauvegardes": "check", "pannes": "alert"}
+    panels = "".join(  # sur téléphone, les onglets deviennent des titres à dérouler
+        f'<button type="button" class="acc" data-acc="{k}" aria-controls="sub-{k}">{ICONS[icons[k]]}<span>{label}</span>{count.get(k, "")}{ICONS["down"]}</button>'
+        f'<div class="subpanel" id="sub-{k}" role="tabpanel">{content[k]}</div>' for k, label in PARAM_TABS)
     return f"""<h1>Paramètres</h1><p class="sub">Tes codes et tes clés restent sur ton NAS (et sur le miroir de secours).</p>
 <div class="subtabs" role="tablist">{bar}</div>{panels}"""
 
