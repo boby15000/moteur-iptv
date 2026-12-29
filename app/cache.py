@@ -67,6 +67,47 @@ def _views(built: dict) -> dict[str, dict]:
     return views
 
 
+# ---------------------------------------------------------------- liste légère (IPTVNFO)
+
+LIGHT_FIELDS = {
+    "vod": ("stream_id", "name", "stream_icon", "container_extension", "rating", "year", "releaseDate", "added",
+            "tmdb", "age", "genre", "audio_langs"),
+    "series": ("series_id", "name", "cover", "rating", "year", "releaseDate", "last_modified",
+               "tmdb", "age", "genre", "audio_langs"),
+}
+_SMART = ("Nouveautés", "Tendances", "Les mieux noté", "Saga · ", "Genre · ")
+
+
+def _light(kind: str, cats: list, items: list) -> dict:
+    """Chaque film ou série une seule fois, sans les longs textes ; « listes » donne le contenu de chaque
+    rubrique (positions dans « items », dans l'ordre). La liste complète répète les fiches dans chaque
+    rubrique : trop lourd pour la mémoire d'une télé ou d'un téléphone."""
+    names = {str(c["category_id"]): c["category_name"] for c in cats}
+    id_field = LIGHT_FIELDS[kind][0]
+    pos: dict[str, int] = {}
+    out: list[dict] = []
+    lists: dict[str, list[int]] = {cid: [] for cid in names}
+    for it in items:
+        cid, key = str(it.get("category_id")), str(it.get(id_field))
+        if cid not in lists:
+            continue
+        if key not in pos:
+            pos[key] = len(out)
+            x = {k: it[k] for k in LIGHT_FIELDS[kind] if it.get(k) not in (None, "")}
+            if it.get("age") is not None:
+                x["age"] = it["age"]
+            if kind == "series":
+                x["plot"] = str(it.get("plot") or "")[:300]
+                back = it.get("backdrop_path")
+                x["backdrop_path"] = back[:1] if isinstance(back, list) else back
+            x["category_id"] = cid
+            out.append(x)
+        elif not names[cid].startswith(_SMART):
+            out[pos[key]]["category_id"] = cid  # rubrique d'origine plutôt qu'une rubrique automatique
+        lists[cid].append(pos[key])
+    return {"items": out, "listes": [{"category_id": c, "category_name": n, "items": lists[c]} for c, n in names.items()]}
+
+
 # ---------------------------------------------------------------- reconstruction
 
 def rebuild() -> None:
@@ -82,6 +123,8 @@ def rebuild() -> None:
                 structured[(kind, pid)] = (cats, items)
                 new[("cat", kind, pid)] = _pack(cats)
                 new[("list", kind, None, pid)] = _pack(items)
+                if kind in LIGHT_FIELDS:
+                    new[("light", kind, pid)] = _pack(_light(kind, cats, items))
                 by_cat: dict[str, list] = {}
                 for it in items:
                     by_cat.setdefault(str(it.get("category_id")), []).append(it)
@@ -119,6 +162,14 @@ def rebuild_if_pending() -> None:
 def get(key: tuple) -> tuple[bytes, bytes]:
     with _lock:
         return _cache.get(key) or _pack([])
+
+
+def ensure(pid: str) -> None:
+    """Profil créé à l'instant : son catalogue est préparé tout de suite (sinon l'appli recevrait des listes vides)."""
+    with _lock:
+        ready = ("cat", "live", pid) in _cache
+    if not ready:
+        rebuild()
 
 
 def structured(kind: str, pid: str = "") -> tuple[list, list]:

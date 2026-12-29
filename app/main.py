@@ -241,8 +241,11 @@ async def player_api(request: Request):
 
     if action in LISTS:
         what, kind = LISTS[action]
+        await asyncio.to_thread(cache.ensure, pid)
         if what == "categories":
             raw, gz = cache.get(("cat", kind, pid))
+        elif p.get("leger") == "1" and kind in cache.LIGHT_FIELDS:  # IPTVNFO : catalogue sans répétitions
+            raw, gz = cache.get(("light", kind, pid))
         else:
             raw, gz = cache.get(("list", kind, p.get("category_id") or None, pid))
         if _gzip_ok(request):
