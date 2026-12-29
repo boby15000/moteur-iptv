@@ -75,7 +75,7 @@ LIGHT_FIELDS = {
     "series": ("series_id", "name", "cover", "rating", "year", "releaseDate", "last_modified",
                "tmdb", "age", "genre", "audio_langs"),
 }
-_SMART = ("Nouveautés", "Tendances", "Les mieux noté", "Saga · ", "Genre · ")
+_SMART = ("Nouveautés", "Tendances", "Les mieux noté", "Saga · ", "Genre · ", "Plateforme · ")
 
 
 def _light(kind: str, cats: list, items: list) -> dict:

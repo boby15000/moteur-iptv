@@ -21,7 +21,7 @@ from fastapi.responses import (
 )
 
 from . import (
-    admin, alerts, cache, checker, config, db, epg, extras, health, mdblist, mirror, profiles, provider, refdata, reports,
+    admin, alerts, cache, checker, config, db, epg, extras, health, mdblist, mirror, platforms, profiles, provider, refdata, reports,
     settings, sources, stremio, sync, tmdb,
 )
 
@@ -44,6 +44,11 @@ async def _scheduler():
             log.info("Guide TV terminé : %s", await asyncio.to_thread(epg.build))
         except Exception:
             log.exception("Échec : guide TV")
+    if platforms.last_update() == 0:  # première fois : sans attendre la nuit
+        try:
+            log.info("Plateformes terminé : %s", await asyncio.to_thread(platforms.run))
+        except Exception:
+            log.exception("Échec : plateformes")
     while True:
         now = dt.datetime.now()
         target = now.replace(hour=config.SYNC_HOUR, minute=0, second=0, microsecond=0)
@@ -72,7 +77,7 @@ async def _safe_sync():
                         f"Après 3 essais, le fournisseur refuse toujours : {e}. "
                         "Le catalogue d'hier reste en place ; nouvel essai la nuit prochaine.", 6)
             return
-    for name, fn in (("Guide TV", epg.build), ("TMDB", tmdb.run), ("MDBList", mdblist.run),
+    for name, fn in (("Guide TV", epg.build), ("TMDB", tmdb.run), ("Plateformes", platforms.run), ("MDBList", mdblist.run),
                      ("Souhaits", extras.check_wishes)):
         try:
             stats = await asyncio.to_thread(fn)

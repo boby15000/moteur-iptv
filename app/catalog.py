@@ -8,16 +8,18 @@ affiché à la liste des versions à essayer dans l'ordre : {id: [(id, extension
 """
 import json
 
-from . import db, mdblist, provider, refdata, rules, settings, sources, tmdb
+from . import db, mdblist, platforms, provider, refdata, rules, settings, sources, tmdb
 
 REPLAY_BASE = 2000      # « Replay · chaîne »
 NEW_ID = "3001"         # Nouveautés
 TREND_ID = "3002"       # Tendances
-SAGA_BASE = 3100        # « Saga · ... »
+PLATFORM_BASE = 3300    # « Plateforme · ... »
+SAGA_BASE = 900000      # « Saga · ... » (souvent plusieurs centaines : loin des autres numéros)
 GENRE_BASE = 3500       # « Genre · ... »
 NEW_COUNT = 100
 MIN_SAGA = 3
 MIN_GENRE = 5
+MIN_PLATFORM = 3
 
 
 def _rows(conn, kind):
@@ -56,7 +58,7 @@ def _live(conn) -> tuple[list, list, dict]:
     order = rules.channel_order()
     radios = refdata.radios()
     clusters: dict[tuple, list] = {}
-    pref = settings.get("qualite_direct") or "FHD"  # qualité jouée par défaut (réglage Rangement)
+    pref = "FHD"  # lancée d'office quand une appli ne propose pas le choix ; les autres qualités sont toutes transmises
     sources_list = provider.sources()
 
     for r in _rows(conn, "live"):
@@ -205,9 +207,9 @@ def _apply_notes(raw: dict, n: dict) -> None:
 
 # Blocs de rubriques, dans l'ordre par défaut (modifiable dans l'onglet Rangement)
 BLOCKS = {
-    "vod": [("new", "Nouveautés"), ("trend", "Tendances"), ("top", "Les mieux notés"),
+    "vod": [("new", "Nouveautés"), ("trend", "Tendances"), ("top", "Les mieux notés"), ("platforms", "Plateformes"),
             ("provider", "Catégories du fournisseur"), ("sagas", "Sagas"), ("genres", "Genres"), ("replay", "Replays")],
-    "series": [("new", "Nouveautés"), ("trend", "Tendances"), ("top", "Les mieux notées"),
+    "series": [("new", "Nouveautés"), ("trend", "Tendances"), ("top", "Les mieux notées"), ("platforms", "Plateformes"),
                ("provider", "Catégories du fournisseur"), ("genres", "Genres")],
 }
 TOP_ID = "3003"
@@ -225,7 +227,11 @@ def _cat(cid: str, name: str) -> dict:
     return {"category_id": cid, "category_name": name, "parent_id": 0}
 
 
-def _smart(items: list[dict], kind: str, date_field: str) -> dict[str, tuple[list, list]]:
+def _uid(raw: dict) -> str:
+    return str(raw.get("tmdb") or raw.get("stream_id") or raw.get("series_id"))
+
+
+def _smart(items: list[dict], kind: str, date_field: str, by_cat: dict[str, set]) -> dict[str, tuple[list, list]]:
     """Blocs automatiques : {clé: (catégories, copies d'éléments)}."""
     blocks: dict[str, tuple[list, list]] = {}
 
@@ -245,6 +251,22 @@ def _smart(items: list[dict], kind: str, date_field: str) -> dict[str, tuple[lis
     if best:
         label = "Les mieux notés" if kind == "vod" else "Les mieux notées"
         blocks["top"] = ([_cat(TOP_ID, label)], [_copy(x, TOP_ID) for x in best])
+
+    ranks = {k: {tid: i for i, tid in enumerate(ids)} for k, ids in platforms.titles(kind).items()}
+    off, cats, extra = platforms.hidden(), [], []
+    for i, key in enumerate(platforms.order()):
+        if key in off:
+            continue
+        rank, named = ranks.get(key, {}), by_cat.get(key, set())
+        mine = [x for x in items if x.get("tmdb") in rank or _uid(x) in named]
+        if len(mine) < MIN_PLATFORM:
+            continue
+        mine.sort(key=lambda x: (rank.get(x.get("tmdb"), len(rank)), -_ts(x.get(date_field))))  # du plus au moins populaire
+        cid = str(PLATFORM_BASE + i)
+        cats.append(_cat(cid, f"Plateforme · {platforms.NAMES[key]}"))
+        extra += [_copy(x, cid) for x in mine]
+    if cats:
+        blocks["platforms"] = (cats, extra)
 
     if kind == "vod":
         sagas: dict[str, list] = {}
@@ -275,16 +297,23 @@ def _smart(items: list[dict], kind: str, date_field: str) -> dict[str, tuple[lis
 
 def _assemble(kind: str, blocks: dict[str, tuple[list, list]]) -> tuple[list, list]:
     """Assemble les blocs selon l'ordre choisi ; les blocs masqués disparaissent (catégories et éléments)."""
-    pref = settings.get("rubriques", {}).get(kind, {})
-    default = [k for k, _ in BLOCKS[kind]]
-    order = [k for k in pref.get("ordre", []) if k in default] + [k for k in default if k not in pref.get("ordre", [])]
-    hidden = set(pref.get("masques", []))
+    hidden = set(settings.get("rubriques", {}).get(kind, {}).get("masques", []))
     cats, items = [], []
-    for k in order:
+    for k in block_order(kind):
         if k in blocks and k not in hidden:
             cats += blocks[k][0]
             items += blocks[k][1]
     return cats, items
+
+
+def block_order(kind: str) -> list[str]:
+    """Ordre choisi ; une rubrique apparue depuis se place juste après sa voisine habituelle."""
+    default = [k for k, _ in BLOCKS[kind]]
+    out = [k for k in settings.get("rubriques", {}).get(kind, {}).get("ordre", []) if k in default]
+    for i, k in enumerate(default):
+        if k not in out:
+            out.insert(out.index(default[i - 1]) + 1 if i else 0, k)
+    return out
 
 
 def block_names(kind: str) -> list[tuple[str, str]]:
@@ -315,7 +344,7 @@ def _provider_block(base: list[dict], cat_names: dict) -> tuple[list, list]:
 
 
 def _vod(conn, fiches: dict, notes: dict) -> tuple[list, list, dict]:
-    films, replays, cat_names = [], {}, {}
+    films, replays, cat_names, by_cat = [], {}, {}, {}
 
     for r in _rows(conn, "vod"):
         raw = _load(r)
@@ -335,11 +364,13 @@ def _vod(conn, fiches: dict, notes: dict) -> tuple[list, list, dict]:
         else:
             raw["name"] = rules.display_name(r["name"])
         cat_names[r["category_id"]] = cat_name
+        for k in platforms.from_category(cat_name):
+            by_cat.setdefault(k, set()).add(_uid(raw))
         films.append((rules.quality(r["name"]), raw.get("container_extension") or "mp4", raw))
 
     films, variants = _dedup(films)
     films.sort(key=_sort_key)
-    blocks = _smart(films, "vod", "added")
+    blocks = _smart(films, "vod", "added", by_cat)
     blocks["provider"] = _provider_block(films, cat_names)
 
     # Replays : une catégorie par chaîne, du plus récent au plus ancien
@@ -360,7 +391,7 @@ def _vod(conn, fiches: dict, notes: dict) -> tuple[list, list, dict]:
 # ---------------------------------------------------------------- séries
 
 def _series(conn, fiches: dict, notes: dict) -> tuple[list, list, dict]:
-    series, cat_names = [], {}
+    series, cat_names, by_cat = [], {}, {}
     for r in _rows(conn, "series"):
         raw = _load(r)
         t = fiches.get(("series", r["id"]))
@@ -372,11 +403,13 @@ def _series(conn, fiches: dict, notes: dict) -> tuple[list, list, dict]:
         else:
             raw["name"] = rules.display_name(r["name"])
         cat_names[r["category_id"]] = r["cat_name"] or ""
+        for k in platforms.from_category(r["cat_name"] or ""):
+            by_cat.setdefault(k, set()).add(_uid(raw))
         series.append((rules.quality(r["name"]), "", raw))
 
     series, _ = _dedup(series)
     series.sort(key=_sort_key)
-    blocks = _smart(series, "series", "last_modified")
+    blocks = _smart(series, "series", "last_modified", by_cat)
     blocks["provider"] = _provider_block(series, cat_names)
     cats, items = _assemble("series", blocks)
     return cats, items, {}

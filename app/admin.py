@@ -12,7 +12,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
-from . import cache, catalog, checker, config, db, epg, extras, health, mdblist, profiles, provider, refdata, rules, settings, sources, stremio, sync, tmdb
+from . import cache, catalog, checker, config, db, epg, extras, health, mdblist, platforms, profiles, provider, refdata, rules, settings, sources, stremio, sync, tmdb
 from .ui import CSS, ICONS, JS
 
 log = logging.getLogger("moteur.reglages")
@@ -249,78 +249,120 @@ def _tab_home(disabled: str) -> str:
 <a href="/deconnexion" class="btn ghost mobile-only">{ICONS["logout"]}Se déconnecter</a>"""
 
 
-def _sortable(action: str, items: list[str], placeholder: str, disabled: str) -> str:
-    lis = "".join(_li(x) for x in items)
-    return f"""<form method="post" action="{action}"><div data-sortable>
-<div class="add"><input type="text" placeholder="{E(placeholder)}"{disabled}><button type="button" class="btn ghost"{disabled}>{ICONS["plus"]}Ajouter</button></div>
-<ul class="sortable">{lis}</ul><textarea name="texte" hidden></textarea>
-<div class="savebar"><button class="btn"{disabled}>{ICONS["check"]}Enregistrer</button></div></div></form>"""
+def _subtabs(tabs: list[tuple]) -> str:
+    """Onglets sur ordinateur, titres à dérouler sur téléphone. tabs = [(clé, icône, titre, compteur, contenu)]"""
+    bar = "".join(f'<button type="button" role="tab" data-sub="{k}">{E(label)}{count}</button>' for k, _, label, count, _ in tabs)
+    panels = "".join(
+        f'<button type="button" class="acc" data-acc="{k}" aria-controls="sub-{k}">{ICONS[icon]}<span>{E(label)}</span>{count}{ICONS["down"]}</button>'
+        f'<div class="subpanel" id="sub-{k}" role="tabpanel">{html_}</div>' for k, icon, label, count, html_ in tabs)
+    return f'<div class="subtabs" role="tablist">{bar}</div>{panels}'
 
 
-def _li(name: str) -> str:
-    return (f'<li><span class="n"></span><span class="grip">{ICONS["grip"]}</span><span class="name">{E(name)}</span>'
-            f'<button type="button" class="mv up" title="Monter">{ICONS["up"]}</button>'
-            f'<button type="button" class="mv down" title="Descendre">{ICONS["down"]}</button>'
-            f'<button type="button" class="mv del" title="Retirer">{ICONS["x"]}</button></li>')
+def _move(disabled: str) -> str:
+    return (f'<button type="button" class="ico up" title="Monter" aria-label="Monter"{disabled}>{ICONS["up"]}</button>'
+            f'<button type="button" class="ico down" title="Descendre" aria-label="Descendre"{disabled}>{ICONS["down"]}</button>')
+
+
+def _switch_row(name: str, value: str, label: str, on: bool, disabled: str, sub: str = "") -> str:
+    """Ligne « interrupteur + flèches » (rubriques, plateformes)."""
+    d = f'<div class="d">{E(sub)}</div>' if sub else ""
+    return (f'<li class="entry"><label class="tog" title="Visible dans tes applis"><input type="checkbox" name="{name}_visible" value="{value}"'
+            f'{" checked" if on else ""}{disabled} aria-label="Afficher {E(label)}"><i></i></label>'
+            f'<div class="what"><div class="t"><b>{E(label)}</b></div>{d}</div>{_move(disabled)}'
+            f'<input type="hidden" name="{name}_ordre" value="{value}"></li>')
+
+
+def _savebar(label: str, disabled: str) -> str:
+    return f'<div class="savebar float"><button class="btn"{disabled}>{ICONS["check"]}{label}</button></div>'
 
 
 def _blocks_html(kind: str, disabled: str) -> str:
-    pref = settings.get("rubriques", {}).get(kind, {})
-    default = catalog.block_names(kind)
-    names = dict(default)
-    order = [k for k in pref.get("ordre", []) if k in names] + [k for k, _ in default if k not in pref.get("ordre", [])]
-    hidden = set(pref.get("masques", []))
-    lis = "".join(
-        f'<li><span class="name">{E(names[k])}</span>'
-        f'<label class="switch"><input type="checkbox" name="{kind}_visible" value="{k}"{"" if k in hidden else " checked"}{disabled}> visible</label>'
-        f'<button type="button" class="mv up" title="Monter">{ICONS["up"]}</button>'
-        f'<button type="button" class="mv down" title="Descendre">{ICONS["down"]}</button>'
-        f'<input type="hidden" name="{kind}_ordre" value="{k}"></li>'
-        for k in order
-    )
-    return f'<ul class="sortable simple">{lis}</ul>'
+    hidden = set(settings.get("rubriques", {}).get(kind, {}).get("masques", []))
+    names = dict(catalog.block_names(kind))
+    return '<ul class="entries order">' + "".join(
+        _switch_row(kind, k, names[k], k not in hidden, disabled) for k in catalog.block_order(kind)) + "</ul>"
+
+
+def _platforms_panel(disabled: str) -> str:
+    counts: dict[str, list[int]] = {}
+    for i, kind in enumerate(("vod", "series")):
+        cats, items = cache.structured(kind)
+        n: dict[str, int] = {}
+        for it in items:
+            n[str(it.get("category_id"))] = n.get(str(it.get("category_id")), 0) + 1
+        for c in cats:
+            if c["category_name"].startswith("Plateforme · "):
+                counts.setdefault(c["category_name"][13:], [0, 0])[i] = n.get(str(c["category_id"]), 0)
+    off = platforms.hidden()
+
+    def sub(k: str) -> str:
+        if k in off:
+            return "Masquée"
+        f, s = counts.get(platforms.NAMES[k], (0, 0))
+        return f"{f} film{'s' if f > 1 else ''} · {s} série{'s' if s > 1 else ''}" if f or s else "Rien dans ton catalogue"
+    rows = "".join(_switch_row("plat", k, platforms.NAMES[k], k not in off, disabled, sub(k)) for k in platforms.order())
+    if not tmdb.enabled():
+        state = "Ajoute ta clé TMDB dans Paramètres › Mes Services : sans elle, seules les catégories de ton fournisseur sont utilisées."
+    elif platforms.running():
+        state = "Mise à jour en cours : elle peut prendre une dizaine de minutes."
+    else:
+        state = f"Mis à jour le {_fmt_date(platforms.last_update())}, puis chaque semaine." if platforms.last_update() else "Pas encore récupérées."
+    return f"""<div class="panelhead"><p class="hint">Titres de ton catalogue disponibles en France sur chaque plateforme, du plus au moins populaire. {E(state)}</p>
+<form method="post" action="/reglages/action" data-busy><button class="btn ghost" name="action" value="plateformes"{disabled}>{ICONS["sync"]}Actualiser</button></form></div>
+<form method="post" action="/reglages/plateformes" data-dirty><ul class="entries order">{rows}</ul>{_savebar("Enregistrer", disabled)}</form>"""
+
+
+def _names_panel(kind: str, action: str, items: list[str], hint: str, add: str, disabled: str, order: bool = True) -> str:
+    """Liste de noms (chaînes TNT, mots-clés, radios) : ajouter, modifier, supprimer, et ordonner."""
+    radios = {r["name"]: r for r in refdata.radios()}
+    rows = ""
+    for line in items:
+        name, _, logo = (x.strip() for x in line.partition("|"))
+        state, img = "", ""
+        if kind == "radios":
+            img = logo or (radios.get(name) or {}).get("logo") or ""
+            if radios and name not in radios:
+                state = '<span class="badge kid">Introuvable</span>'
+        elif kind == "tnt":
+            img = (refdata.channel(name) or {}).get("logo") or ""
+        pic = (f'<div class="pic">{f"""<img src="{E(img)}" alt="" loading="lazy" onerror="this.remove()">""" if img else ""}</div>'
+               if kind != "mots" else "")
+        rows += (f'<li class="entry" data-line="{E(line)}">{pic}<div class="what"><div class="t"><b>{E(name)}</b>{state}</div></div>'
+                 f'{_move(disabled) if order else ""}'
+                 f'<button type="button" class="ico" data-edit title="Modifier" aria-label="Modifier {E(name)}"{disabled}>{ICONS["pencil"]}</button>'
+                 f'<button type="button" class="ico del" data-del title="Supprimer" aria-label="Supprimer {E(name)}"{disabled}>{ICONS["trash"]}</button></li>')
+    save = _savebar("Enregistrer l'ordre", disabled) if order else ""
+    empty = '<div class="empty">La liste est vide.</div>' if not rows else ""
+    return f"""<form method="post" action="{action}" data-names="{kind}" data-dirty>
+<div class="panelhead"><p class="hint">{hint}</p><button type="button" class="btn" data-add{disabled}>{ICONS["plus"]}{E(add)}</button></div>
+<ul class="entries order">{rows}</ul>{empty}<textarea name="texte" hidden></textarea>{save}</form>"""
 
 
 def _tab_rangement(disabled: str) -> str:
-    chips = "".join(
-        f'<span class="chip"><span>{E(w)}</span><button type="button" title="Retirer">{ICONS["x"]}</button></span>'
-        for w in config.KEEP_KEYWORDS
-    )
-    found = {r["name"] for r in refdata.radios()}
-    wanted = _lines("radios.txt")
-    missing = [w.split("|")[0].strip() for w in wanted if w.split("|")[0].strip() not in found]
-    miss = (f'<p class="hint" style="color:var(--warn)">Introuvables pour l\'instant : {E(", ".join(missing))}</p>'
-            if missing and found else "")
-    return f"""
-<h1>Rangement</h1><p class="sub">L'ordre et le contenu de ce que voient tes applis.</p>
-<div class="card"><h2>Qualité des chaînes</h2>
-<p class="hint">Une chaîne existe souvent en plusieurs qualités (4K, Full HD, HD, SD) : tes applis n'en montrent qu'une,
-lancée dans la qualité choisie ici (ou la plus proche). Tu peux en changer pendant la lecture.
-Full HD conseillé : la 4K demande beaucoup de débit et saccade souvent.</p>
-<form method="post" action="/reglages/qualite" class="row" style="align-items:end">
-<div style="flex:1"><label class="f">Qualité par défaut</label><select name="qualite"{disabled}>
-{"".join(f'<option value="{k}"{" selected" if (settings.get("qualite_direct") or "FHD") == k else ""}>{v}</option>'
-         for k, v in (("FHD", "Full HD (conseillé)"), ("4K", "4K"), ("HD", "HD"), ("SD", "SD (petit débit)")))}
-</select></div><button class="btn"{disabled}>{ICONS["check"]}Enregistrer</button></form></div>
-<div class="card"><h2>Rubriques des films et des séries</h2>
-<p class="hint">Change l'ordre avec les flèches, décoche ce que tu ne veux pas voir dans tes applis.</p>
-<form method="post" action="/reglages/rubriques"><div class="row" style="align-items:flex-start">
-<div style="min-width:260px"><label class="f">Films</label>{_blocks_html("vod", disabled)}</div>
-<div style="min-width:260px"><label class="f">Séries</label>{_blocks_html("series", disabled)}</div></div>
-<div class="savebar"><button class="btn"{disabled}>{ICONS["check"]}Enregistrer</button></div></form></div>
-<div class="card"><h2>Ordre des chaînes TNT</h2>
-<p class="hint">Glisse les chaînes, ou utilise les flèches. Celles de cette liste forment le groupe « TNT », dans cet ordre.</p>
-{_sortable("/reglages/ordre", _lines("ordre_chaines.txt"), "Nom d'une chaîne, ex. Paris Première", disabled)}</div>
-<div class="card"><h2>Chaînes thématiques à garder</h2>
-<p class="hint">Toute chaîne dont le nom contient un de ces mots est gardée, même en VO, et rangée dans « Sagas 24/7 ».</p>
-<form method="post" action="/reglages/mots"><div data-chips><div class="chips">{chips}</div>
-<div class="add"><input type="text" placeholder="Ex. disney, james bond…"{disabled}><button type="button" class="btn ghost"{disabled}>{ICONS["plus"]}Ajouter</button></div>
-<textarea name="texte" hidden></textarea>
-<div class="savebar"><button class="btn"{disabled}>{ICONS["check"]}Enregistrer</button></div></div></form></div>
-<div class="card"><h2>Radios</h2>
-<p class="hint">Le flux et le logo de chaque radio sont trouvés automatiquement. Écris le nom tel qu'on le connaît (ex. « Nostalgie »).
-Logo pas bon ? Ajoute son adresse après le nom : « Nostalgie | https://…/logo.png ».</p>{miss}
-{_sortable("/reglages/radios", wanted, "Nom d'une radio, ex. Radio Nova", disabled)}</div>"""
+    films = f"""<div class="panelhead"><p class="hint">Rubriques affichées dans tes applis, dans cet ordre. L'interrupteur masque une rubrique.</p></div>
+<form method="post" action="/reglages/rubriques" data-dirty><div class="two">
+<div><h2>Films</h2>{_blocks_html("vod", disabled)}</div><div><h2>Séries</h2>{_blocks_html("series", disabled)}</div></div>
+{_savebar("Enregistrer", disabled)}</form>"""
+    tabs = [
+        ("rubriques", "film", "Films et séries", "", films),
+        ("plateformes", "star", "Plateformes", "", _platforms_panel(disabled)),
+        ("tnt", "tv", "Chaînes TNT", "", _names_panel(
+            "tnt", "/reglages/ordre", _lines("ordre_chaines.txt"),
+            "Ces chaînes forment le groupe « TNT », dans cet ordre.", "Ajouter une chaîne", disabled)),
+        ("mots", "tag", "Thématiques", "", _names_panel(
+            "mots", "/reglages/mots", config.KEEP_KEYWORDS,
+            "Une chaîne dont le nom contient un de ces mots est gardée, même en VO, et rangée dans « Sagas 24/7 ».",
+            "Ajouter un mot", disabled, order=False)),
+        ("radios", "radio", "Radios", "", _names_panel(
+            "radios", "/reglages/radios", _lines("radios.txt"),
+            "Le flux et le logo de chaque radio sont trouvés automatiquement.", "Ajouter une radio", disabled)),
+    ]
+    return f"""<h1>Rangement</h1><p class="sub">L'ordre et le contenu de ce que voient tes applis.</p>
+{_subtabs(tabs)}
+<dialog id="namedlg" class="dlg"><form method="dialog"><h2></h2><div class="fields">
+<div><label class="f" for="n-nom">Nom</label><input type="text" id="n-nom" required autocomplete="off"></div>
+<div class="logo"><label class="f" for="n-logo">Adresse du logo (facultatif)</label><input type="text" id="n-logo" placeholder="https://…/logo.png" autocapitalize="off" autocomplete="off"></div></div>
+<div class="dlgbar"><button type="button" class="btn ghost" data-close>Annuler</button><button class="btn">Enregistrer</button></div></form></dialog>"""
 
 
 def _profile_card(p: dict) -> str:
@@ -358,21 +400,31 @@ def _tab_profiles(disabled: str) -> str:
 <p class="hint">Un profil enfant voit seulement les chaînes {E(kids)}, et les films/séries classés pour son âge (ou en animation / familial si l'âge est inconnu).</p>
 <p class="hint">Les profils sont partagés avec IPTVNFO : ce que tu changes ici apparaît dans l'appli, et l'inverse.</p>
 <div class="savebar"><button class="btn"{disabled}>{ICONS["check"]}Enregistrer les profils</button></div></form>
-<template id="tpl-profile">{_profile_card({})}</template>
-{_nuvio_card()}"""
+<template id="tpl-profile">{_profile_card({})}</template>"""
 
 
-def _nuvio_card() -> str:
-    rows = [(settings.get("profil_principal", {}).get("nom") or config.MOTEUR_USER, config.MOTEUR_USER, config.MOTEUR_PASS)]
-    rows += [(p.get("nom") or p["identifiant"], p["identifiant"], p["mot_de_passe"]) for p in profiles.all_profiles()]
-    lines = "".join(
-        f'<div style="margin:10px 0"><label class="f">{E(n)}</label>'
-        f'<input type="text" readonly value="{E(stremio.url_for(u, pw))}" onclick="this.select()"></div>'
-        for n, u, pw in rows)
-    return f"""<div class="card"><h2>Addon Nuvio / Stremio (chaînes seulement)</h2>
-<p class="hint">Dans Nuvio : Addons → ajouter un addon → colle l'adresse du profil. Tu obtiens toutes les chaînes du direct,
-rangées par groupe, avec logos et le programme en cours ; ni films, ni séries. Un profil enfant ne voit que ses chaînes.
-Garde ces adresses pour toi : elles contiennent le mot de passe du profil.</p>{lines}</div>"""
+def _nuvio_panel() -> str:
+    """Adresses de l'addon, une par profil (relues à chaque ouverture de l'onglet)."""
+    rows = [(settings.get("profil_principal", {}).get("nom") or config.MOTEUR_USER, "Principal", config.MOTEUR_USER, config.MOTEUR_PASS)]
+    rows += [(p.get("nom") or p["identifiant"], f"-{p['age_max']} ans" if p.get("age_max") not in (None, "") else "Adulte",
+              p["identifiant"], p["mot_de_passe"]) for p in profiles.all_profiles()]
+    lines = ""
+    for name, kind, user, pwd in rows:
+        url = stremio.url_for(user, pwd)
+        shown = stremio.url_for(user, "MASQUE").replace("MASQUE", "••••••")
+        lines += (f'<div class="entry"><div class="what"><div class="t"><b>{E(name)}</b>'
+                  f'<span class="badge{" kid" if kind.startswith("-") else ""}">{E(kind)}</span></div><div class="d">{E(shown)}</div></div>'
+                  f'<button type="button" class="btn small ghost" data-copy="{E(url)}">Copier</button></div>')
+    return f"""<div class="panelhead"><p class="hint">Dans Nuvio ou Stremio : Addons → ajouter un addon → colle l'adresse du profil.
+Tu obtiens les chaînes du direct, sans les films ni les séries ; un profil enfant ne voit que ses chaînes.
+La liste suit tes profils. Après un changement de mot de passe, remplace l'adresse dans Nuvio.
+Garde ces adresses pour toi : elles contiennent le mot de passe du profil.</p></div>
+<div class="entries">{lines}</div>"""
+
+
+@router.get("/reglages/nuvio", response_class=HTMLResponse, dependencies=[Depends(_admin)])
+async def nuvio_panel():
+    return HTMLResponse(_nuvio_panel(), headers={"Cache-Control": "no-store"})
 
 
 KIND_LABEL = {"live": "Chaîne", "vod": "Film", "series": "Série"}
@@ -493,22 +545,16 @@ def _tab_dead(disabled: str) -> str:
 <div class="card">{body}</div>"""
 
 
-PARAM_TABS = [("abonnements", "Mes Abonnements"), ("services", "Mes Services"),
-              ("sauvegardes", "Sauvegardes"), ("pannes", "Pannes")]
-
-
 def _tab_params(disabled: str, dead: int) -> str:
-    """Page « Paramètres » : quatre onglets."""
-    content = {"abonnements": _subs_panel(disabled), "services": _services_panel(disabled),
-               "sauvegardes": _backups_card(disabled), "pannes": _tab_dead(disabled)}
-    count = {"pannes": f'<span class="count">{dead}</span>' if dead else ""}
-    bar = "".join(f'<button type="button" role="tab" data-sub="{k}">{label}{count.get(k, "")}</button>' for k, label in PARAM_TABS)
-    icons = {"abonnements": "server", "services": "star", "sauvegardes": "check", "pannes": "alert"}
-    panels = "".join(  # sur téléphone, les onglets deviennent des titres à dérouler
-        f'<button type="button" class="acc" data-acc="{k}" aria-controls="sub-{k}">{ICONS[icons[k]]}<span>{label}</span>{count.get(k, "")}{ICONS["down"]}</button>'
-        f'<div class="subpanel" id="sub-{k}" role="tabpanel">{content[k]}</div>' for k, label in PARAM_TABS)
+    count = f'<span class="count">{dead}</span>' if dead else ""
     return f"""<h1>Paramètres</h1><p class="sub">Tes codes et tes clés restent sur ton NAS (et sur le miroir de secours).</p>
-<div class="subtabs" role="tablist">{bar}</div>{panels}"""
+""" + _subtabs([
+        ("abonnements", "server", "Mes Abonnements", "", _subs_panel(disabled)),
+        ("services", "star", "Mes Services", "", _services_panel(disabled)),
+        ("nuvio", "tv", "Addon Nuvio", "", _nuvio_panel()),
+        ("sauvegardes", "check", "Sauvegardes", "", _backups_card(disabled)),
+        ("pannes", "alert", "Pannes", count, _tab_dead(disabled)),
+    ])
 
 
 def _subs() -> list[dict]:
@@ -690,7 +736,6 @@ async def page(msg: str = "", q: str = ""):
 <title>Moteur IPTV</title><style>{CSS}</style></head><body>
 <div class="app"><nav class="side">{_brand()}{nav}</nav>
 <main>{_brand("brand mhead")}{banner}{body}</main></div>{toast}
-<template id="tpl-item">{_li("")}</template><template id="ic-x">{ICONS["x"]}</template>
 <script>{JS}</script></body></html>""")
 
 
@@ -705,20 +750,21 @@ async def action(request: Request):
         "tmdb": (lambda: tmdb.run(50), "Recherche TMDB lancée (50 titres)."),
         "epg": (epg.build, "Guide TV en cours de reconstruction."),
         "notes": (lambda: mdblist.run(200), "Récupération des notes lancée (200 titres)."),
+        "plateformes": (lambda: platforms.run(force=True), "Mise à jour des plateformes lancée : une dizaine de minutes."),
         "rapport": (lambda: extras.weekly_report(force=True), "Rapport envoyé sur ton téléphone (ntfy)."),
     }
     if what not in jobs:
         return _back("Action inconnue.")
     fn, msg = jobs[what]
     await _background(fn)
-    return _back(msg)
+    return _back(msg, "rangement/plateformes" if what == "plateformes" else "accueil")
 
 
 @router.post("/reglages/ordre", dependencies=[Depends(_admin), Depends(_writable)])
 async def save_order(request: Request):
     _write("ordre_chaines.txt", (await request.form()).get("texte", ""))
     await asyncio.to_thread(cache.rebuild)
-    return _back("Ordre des chaînes enregistré.", "rangement")
+    return _back("Chaînes TNT enregistrées.", "rangement/tnt")
 
 
 @router.post("/reglages/radios", dependencies=[Depends(_admin), Depends(_writable)])
@@ -729,7 +775,7 @@ async def save_radios(request: Request):
         refdata.refresh()
         cache.rebuild()
     await _background(refresh)
-    return _back("Radios enregistrées : logos et flux en cours de mise à jour.", "rangement")
+    return _back("Radios enregistrées : logos et flux en cours de mise à jour.", "rangement/radios")
 
 
 @router.post("/reglages/mots", dependencies=[Depends(_admin), Depends(_writable)])
@@ -742,7 +788,7 @@ async def save_words(request: Request):
             db.recompute(conn, "live")
         cache.rebuild()
     await asyncio.to_thread(apply)
-    return _back("Mots-clés enregistrés.", "rangement")
+    return _back("Thématiques enregistrées.", "rangement/mots")
 
 
 @router.post("/reglages/profils", dependencies=[Depends(_admin), Depends(_writable)])
@@ -935,12 +981,14 @@ async def test_provider(request: Request):
 
 # ---------------------------------------------------------------- autres abonnements
 
-@router.post("/reglages/qualite", dependencies=[Depends(_admin), Depends(_writable)])
-async def save_quality(request: Request):
-    q = str((await request.form()).get("qualite", "FHD"))
-    settings.put("qualite_direct", q if q in ("4K", "FHD", "HD", "SD") else "FHD")
+@router.post("/reglages/plateformes", dependencies=[Depends(_admin), Depends(_writable)])
+async def save_platforms(request: Request):
+    form = await request.form()
+    order = [k for k in form.getlist("plat_ordre") if k in platforms.NAMES]
+    visible = set(form.getlist("plat_visible"))
+    settings.put("plateformes", {"ordre": order, "masquees": [k for k in order if k not in visible]})
     await asyncio.to_thread(cache.rebuild)
-    return _back("Qualité enregistrée.", "rangement")
+    return _back("Plateformes enregistrées.", "rangement/plateformes")
 
 
 SUBS_TAB = "parametres/abonnements"
@@ -1102,7 +1150,10 @@ async def save_key(request: Request):
         return _back("Rien à changer.", "parametres/services")
     settings.put("cles", {**(settings.get("cles") or {}), service: value})
     if service == "tmdb":
-        await _background(tmdb.run)  # nouvelle clé TMDB : on complète les fiches tout de suite
+        def fill():
+            tmdb.run()
+            platforms.run()
+        await _background(fill)  # nouvelle clé TMDB : on complète les fiches tout de suite
         return _back("Clé enregistrée. Les fiches TMDB sont en cours de complétion.", "parametres/services")
     return _back("Service enregistré.", "parametres/services")
 
@@ -1128,7 +1179,7 @@ async def save_blocks(request: Request):
         pref[kind] = {"ordre": order, "masques": [k for k in order if k not in visible]}
     settings.put("rubriques", pref)
     await asyncio.to_thread(cache.rebuild)
-    return _back("Rubriques enregistrées.", "rangement")
+    return _back("Rubriques enregistrées.", "rangement/rubriques")
 
 
 @router.post("/reglages/forcer", dependencies=[Depends(_admin), Depends(_writable)])
