@@ -167,6 +167,51 @@ def _tv(c, tmdb_id: int) -> dict | None:
     }
 
 
+ARTICLE = re.compile(r"^(l['’]\s*|(the|le|la|les|un|une)\s+)", re.I)
+MIN_VOTES = 200  # pour remplacer un numéro du fournisseur, le bon film doit être connu
+
+
+def _key(title: str | None) -> str:
+    return re.sub(r"[\W_]+", "", rules.strip_accents(ARTICLE.sub("", (title or "").strip())).lower())
+
+
+def _near(a: str | None, b: str | None) -> bool:
+    return bool(a and b) and abs(int(a) - int(b)) <= 1
+
+
+def _year(raw: dict, year: str | None) -> str | None:
+    """Année du nom, sinon celle donnée par le fournisseur."""
+    if year:
+        return year
+    m = re.match(r"(19|20)\d{2}", str(raw.get("year") or raw.get("releaseDate") or raw.get("release_date") or ""))
+    return m.group(0) if m else None
+
+
+def _coherent(t: dict, title: str, year: str | None) -> bool:
+    """La fiche correspond-elle au nom du fournisseur ? (« Jumanji » n'est pas « Jumanji : Bienvenue dans la jungle »)"""
+    if year and t.get("year"):
+        return _near(year, t["year"])
+    return _key(title) in (_key(t.get("title")), _key(t.get("original_title")))
+
+
+def _exact(results: list, title: str, year: str | None) -> dict | None:
+    """Résultat portant exactement ce titre (et sorti la bonne année si on la connaît)."""
+    for x in results:
+        names = (x.get("title"), x.get("original_title"), x.get("name"), x.get("original_name"))
+        date = (x.get("release_date") or x.get("first_air_date") or "")[:4]
+        if _key(title) and _key(title) in [_key(n) for n in names if n] and (not year or _near(year, date)):
+            return x
+    return None
+
+
+def _better(c, kind: str, title: str, year: str | None) -> int | None:
+    """Vraie fiche quand le numéro donné par le fournisseur ne colle pas au nom ; None dans le doute."""
+    res = _get(c, "/search/movie" if kind == "vod" else "/search/tv",
+               query=title, language="fr-FR", include_adult="false")
+    x = _exact((res or {}).get("results") or [], title, year)
+    return x["id"] if x and (x.get("vote_count") or 0) >= MIN_VOTES else None
+
+
 def _search(c, kind: str, title: str, year: str | None) -> int | None:
     path = "/search/movie" if kind == "vod" else "/search/tv"
     year_key = "year" if kind == "vod" else "first_air_date_year"
@@ -176,24 +221,46 @@ def _search(c, kind: str, title: str, year: str | None) -> int | None:
         res = _get(c, path, query=title, language="fr-FR", include_adult="false", **params)
         results = (res or {}).get("results") or []
         if results:
-            return results[0]["id"]
+            return (_exact(results, title, year) or _exact(results, title, None) or results[0])["id"]
     return None
 
 
 def _lookup(c, kind: str, raw: dict, name: str, sid: str = "") -> dict | None:
-    tmdb_id = settings.tmdb_override(kind, sid) or raw.get("tmdb") or raw.get("tmdb_id")
+    forced = settings.tmdb_override(kind, sid)
+    tmdb_id = forced or raw.get("tmdb") or raw.get("tmdb_id")
     try:
         tmdb_id = int(tmdb_id) if tmdb_id else None
     except (TypeError, ValueError):
         tmdb_id = None
+    fetch = _movie if kind == "vod" else _tv
+    title, year = clean_title(name)
+    year = _year(raw, year)
     if not tmdb_id:
-        title, year = clean_title(name)
-        if not title:
-            return None
-        tmdb_id = _search(c, kind, title, year)
-    if not tmdb_id:
-        return None
-    return _movie(c, tmdb_id) if kind == "vod" else _tv(c, tmdb_id)
+        tmdb_id = _search(c, kind, title, year) if title else None
+        return fetch(c, tmdb_id) if tmdb_id else None
+    data = fetch(c, tmdb_id)
+    if forced or not title or (data and _coherent(data, title, year)):
+        return data
+    other = _better(c, kind, title, year)
+    return (fetch(c, other) if other and other != tmdb_id else None) or data
+
+
+def _suspects(conn) -> list:
+    """Fiches déjà enregistrées qui ne collent pas au nom du fournisseur : revérifiées une seule fois."""
+    out = []
+    for r in conn.execute(
+        "SELECT s.type, s.id, s.name, s.raw, t.data FROM streams s "
+        "JOIN categories c ON c.type = s.type AND c.id = s.category_id "
+        "JOIN tmdb t ON t.type = s.type AND t.id = s.id "
+        "WHERE s.type IN ('vod', 'series') AND s.keep = 1 AND c.name NOT LIKE '%replay%' "
+        "AND t.data IS NOT NULL AND t.data NOT LIKE '%\"verif\"%'"
+    ):
+        if settings.tmdb_override(r["type"], r["id"]):
+            continue
+        title, year = clean_title(r["name"])
+        if title and not _coherent(json.loads(r["data"]), title, _year(json.loads(r["raw"]), year)):
+            out.append(r)
+    return out
 
 
 # ---------------------------------------------------------------- tâche
@@ -218,6 +285,9 @@ def run(limit: int | None = None) -> dict:
                 "ORDER BY s.first_seen DESC" + (" LIMIT ?" if limit else ""),
                 (retry, limit) if limit else (retry,),
             ).fetchall()
+            if not limit:
+                seen = {(r["type"], r["id"]) for r in rows}
+                rows += [r for r in _suspects(conn) if (r["type"], r["id"]) not in seen]
 
         with _client() as c:
             for i, r in enumerate(rows, 1):
@@ -226,6 +296,8 @@ def run(limit: int | None = None) -> dict:
                 except Exception as e:
                     log.warning("TMDB %s %s : %s", r["type"], r["name"], e)
                     continue
+                if data:
+                    data["verif"] = 1
                 with db.session() as conn:
                     conn.execute(
                         "INSERT OR REPLACE INTO tmdb (type, id, tmdb_id, data, fetched_at) "
